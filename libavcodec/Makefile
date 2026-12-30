@@ -32,6 +32,7 @@ OBJS = ac3_parser.o                                                     \
        allcodecs.o                                                      \
        avcodec.o                                                        \
        xenon_av.o                                                       \
+       jx_h264_vmx.o                                                    \
        avdct.o                                                          \
        packet.o                                                         \
        bitstream.o                                                      \
@@ -1432,4 +1433,8 @@ $(SUBDIR)mpegaudiodec_float.o: $(SUBDIR)mpegaudio_tables.h
 $(SUBDIR)pcm.o: $(SUBDIR)pcm_tables.h
 $(SUBDIR)qdm2.o: $(SUBDIR)qdm2_tables.h
 $(SUBDIR)sinewin.o: $(SUBDIR)sinewin_tables.h
+endif
+
+ifdef HAVE_BIGENDIAN
+$(SUBDIR)jx_h264_vmx.o: CFLAGS += -maltivec
 endif

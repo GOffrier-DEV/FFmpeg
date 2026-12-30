@@ -25,6 +25,7 @@
  * @author Michael Niedermayer <michaelni@gmx.at>
  */
 
+#include "jx_h264_vmx.h"
 #include <stdint.h>
 
 #include "libavutil/attributes.h"
@@ -167,4 +168,5 @@ av_cold void ff_h264dsp_init(H264DSPContext *c, const int bit_depth,
 #elif ARCH_LOONGARCH
     ff_h264dsp_init_loongarch(c, bit_depth, chroma_format_idc);
 #endif
+    jx_h264dsp_vmx(c, bit_depth, chroma_format_idc);
 }

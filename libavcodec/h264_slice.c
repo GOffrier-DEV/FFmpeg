@@ -303,9 +303,10 @@ static void copy_picture_range(H264Picture **to, H264Picture *const *from, int c
     }
 }
 
+extern int JX_front_only;
 static void color_frame(AVFrame *frame, const int c[4])
 {
-    return;      /* the planes are no memory */
+    if (JX_front_only) return;      /* the planes are no memory */
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
 
     av_assert0(desc->flags & AV_PIX_FMT_FLAG_PLANAR);
@@ -902,7 +903,10 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
 #if CONFIG_H264_VAAPI_HWACCEL
             *fmt++ = AV_PIX_FMT_VAAPI;
 #endif
-            *fmt++ = AV_PIX_FMT_XENON;                 /* this decoder writes records, no samples */
+            if (!JX_front_only)
+                *fmt++ = h->avctx->color_range == AVCOL_RANGE_JPEG ? AV_PIX_FMT_YUVJ420P : AV_PIX_FMT_YUV420P;
+            else
+                *fmt++ = AV_PIX_FMT_XENON;             /* this decoder writes records, no samples */
         }
         break;
     default:
@@ -2623,7 +2627,7 @@ static av_noinline void jx_conceal(H264Context *h, int to, int slice)     /* mac
 static JxHandle *jx_handle(const H264Picture *p) { return p && p->f && p->f->buf[0] ? (JxHandle *)p->f->data[0] : NULL; }
 static int jx_setup(H264Context *h)     /* end of h264_field_start: in decoding order, one picture at a time */
 {
-    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
+    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (!JX_front_only) return 0; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
     if (h->ps.sps->bit_depth_chroma != h->ps.sps->bit_depth_luma || h->ps.sps->chroma_format_idc != 1 || h->ps.sps->transform_bypass || !jxh_fits(h->mb_width, h->mb_height, h->ps.sps->bit_depth_luma, FIELD_PICTURE(h) || FRAME_MBAFF(h))) { p->refused = 1; return AVERROR_PATCHWELCOME; } p->started++;
     for (i = 0; i < h->short_ref_count && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->short_ref[i]))) n++;
     for (i = 0; i < 16 && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->long_ref[i]))) n++;
@@ -2632,7 +2636,7 @@ static int jx_setup(H264Context *h)     /* end of h264_field_start: in decoding 
 }
 static void jx_begin(H264Context *h)
 {
-    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if ((sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
+    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if (!JX_front_only || (sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
     p->width = h->mb_width; p->deep = h->pixel_shift; p->field = FIELD_PICTURE(h); p->mbaff = FRAME_MBAFF(h); p->height = h->mb_height >> p->field; p->total = p->width * p->height; p->poc = h->cur_pic_ptr->poc * 4 + h->picture_structure; p->fine_count = p->failed = 0; p->solo = !(h->avctx->active_thread_type & FF_THREAD_SLICE); p->part = p->next = 0; if (!p->ticket) return; if (jxr_begin(p) < 0) return;
     p->active = 1; jr_picture(h, p->head); p->head->target = jx_handle(h->cur_pic_ptr)->slot;
 }

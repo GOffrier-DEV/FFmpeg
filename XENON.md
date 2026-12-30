@@ -1,8 +1,8 @@
 # FFmpeg 9.0.2 for the Xbox 360
 
-This branch, `xenon`, is FFmpeg's release `n9.0.2` with one commit on top: decoders made for the console's processor and graphics chip. It is the FFmpeg inside [Jupiter](https://github.com/GOffrier-DEV/Jupiter) 1.3. The other branches are FFmpeg's own, unchanged.
+This branch, `xenon`, is FFmpeg's release `n9.0.2` with a few commits on top: decoders made for the console's processor and graphics chip. It is the FFmpeg inside [Jupiter](https://github.com/GOffrier-DEV/Jupiter) 1.4. The other branches are FFmpeg's own, unchanged.
 
-- **Processor:** MPEG-1, MPEG-2, WMV 7, 8 and 9 and VC-1, with VMX128 vector code and several threads
+- **Processor:** MPEG-1, MPEG-2, WMV 7, 8 and 9 and VC-1, with VMX128 vector code and several threads; 8 bit H.264 too large for the graphics chip (more than 8191 macroblocks), with VMX, too slow for smooth playback
 - **Graphics chip:** H.264 in 8 and 10 bit, fields, and MBAFF; progressive VC-1 and WMV 9 above 1280 x 720. The processor reads the bitstream and writes lists, shaders make the pictures. In FFmpeg it is a hardware device of its own, `libavutil/hwcontext_xenon.c`
 
 ## Where things are

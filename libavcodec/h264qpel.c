@@ -19,6 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "jx_h264_vmx.h"
 #include "libavutil/attributes.h"
 #include "libavutil/common.h"
 #include "h264qpel.h"
@@ -111,4 +112,5 @@ av_cold void ff_h264qpel_init(H264QpelContext *c, int bit_depth)
 #elif ARCH_LOONGARCH64
     ff_h264qpel_init_loongarch(c, bit_depth);
 #endif
+    jx_h264qpel_vmx(c, bit_depth);
 }

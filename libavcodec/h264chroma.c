@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "jx_h264_vmx.h"
 #include "config.h"
 #include "libavutil/attributes.h"
 #include "h264chroma.h"
@@ -63,4 +64,5 @@ av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
 #elif ARCH_RISCV
     ff_h264chroma_init_riscv(c, bit_depth);
 #endif
+    jx_h264chroma_vmx(c, bit_depth);
 }

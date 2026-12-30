@@ -44,6 +44,7 @@
 #include "avcodec.h"
 #include "h264.h"
 #include "h264dec.h"
+#include "jx_h264_vmx.h"
 #include "xenon_av.h"
 #include "h2645_parse.h"
 #include "h264data.h"
@@ -859,6 +860,7 @@ static int h264_export_enc_params(AVFrame *f, const H264Picture *p)
     return 0;
 }
 
+extern int JX_front_only;
 static void jx_released(void *opaque, uint8_t *data) { jxh_shown((JxHandle *)data); jxh_unref((JxHandle *)data); ff_xenon_back(); }
 static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
 {
@@ -870,7 +872,7 @@ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
 
     if (srcp->needs_fg && (ret = av_frame_copy_props(dst, srcp->f)) < 0)
         return ret;
-    {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
+    if (JX_front_only) {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
         JxHandle *x = (JxHandle *)dst->data[0]; AVBufferRef *b; jxh_ref(x); x->show = 1; b = av_buffer_create((uint8_t *)x, sizeof *x, jx_released, NULL, 0);
         if (!b) { jxh_unref(x); av_frame_unref(dst); return AVERROR(ENOMEM); } av_buffer_unref(&dst->buf[0]); dst->buf[0] = b; ff_xenon_out();
     }
@@ -941,7 +943,7 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
         )
             return 0;
 
-        if (0 &&     /* a missing field cannot be copied here: the planes are no memory */
+        if (!JX_front_only &&     /* else a missing field cannot be copied here: the planes are no memory */
             (out->field_poc[0] == INT_MAX ||
              out->field_poc[1] == INT_MAX)
            ) {
@@ -1081,7 +1083,7 @@ static int h264_decode_frame2(AVCodecContext *avctx, AVFrame *pict,
         /* Wait for second field. */
         if (h->next_output_pic) {
             ret = finalize_frame(h, pict, h->next_output_pic, got_frame);
-            if (!*got_frame) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
+            if (!*got_frame && JX_front_only) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
             if (ret < 0)
                 return ret;
         }
@@ -1121,6 +1123,13 @@ static const AVClass h264_class = {
     .version    = LIBAVUTIL_VERSION_INT,
 };
 
+static int jx_decode_frame(AVCodecContext *avctx, AVFrame *pict, int *got_frame, AVPacket *avpkt)
+{
+    DECLARE_ALIGNED(16, uint8_t, regs)[96]; int ret;
+    jx_vmx_keep(regs); ret = h264_decode_frame(avctx, pict, got_frame, avpkt); jx_vmx_back(regs);
+    return ret;
+}
+
 const FFCodec ff_h264_decoder = {
     .p.name                = "h264",
     CODEC_LONG_NAME("H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10"),
@@ -1129,7 +1138,7 @@ const FFCodec ff_h264_decoder = {
     .priv_data_size        = sizeof(H264Context),
     .init                  = h264_decode_init,
     .close                 = h264_decode_end,
-    FF_CODEC_DECODE_CB(h264_decode_frame),
+    FF_CODEC_DECODE_CB(jx_decode_frame),
     .p.capabilities        = AV_CODEC_CAP_DR1 |
                              AV_CODEC_CAP_DELAY | AV_CODEC_CAP_SLICE_THREADS |
                              AV_CODEC_CAP_FRAME_THREADS,
