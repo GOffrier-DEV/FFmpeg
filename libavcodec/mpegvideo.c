@@ -58,10 +58,13 @@ static void gray8(uint8_t *dst, const uint8_t *src, ptrdiff_t linesize, int h)
 }
 
 /* init common dct for both encoder and decoder */
+#include "jx_choose.h"
 static av_cold void dsp_init(MpegEncContext *s)
 {
     ff_blockdsp_init(&s->bdsp);
     ff_hpeldsp_init(&s->hdsp, s->avctx->flags);
+    jx_choose_hpel(&s->hdsp, s->codec_id);
+    jx_choose_clear(&s->bdsp, s->codec_id);
     ff_videodsp_init(&s->vdsp, s->avctx->bits_per_raw_sample);
 
     if (s->avctx->debug & FF_DEBUG_NOMC) {
@@ -83,6 +86,9 @@ av_cold void ff_mpv_idct_init(MpegEncContext *s)
     if (s->codec_id == AV_CODEC_ID_MPEG4)
         s->idsp.mpeg4_studio_profile = s->studio_profile;
     ff_idctdsp_init(&s->idsp, s->avctx);
+#if HAVE_BIGENDIAN
+    { extern int jx_m2_mem; void jxv_m2_idct_put(uint8_t *d, ptrdiff_t l, int16_t *b); s->jx_m2_fast = (jx_m2_mem & 32) && s->idsp.idct_put == jxv_m2_idct_put; }
+#endif
 
     /* load & permutate scantables
      * note: only wmv uses different ones
@@ -190,7 +196,7 @@ static av_cold void free_buffer_pools(BufferPoolContext *pools)
 
 av_cold int ff_mpv_init_context_frame(MpegEncContext *s)
 {
-    int nb_slices = (HAVE_THREADS &&
+    int nb_slices = (1 /* JX_M2_SLICES */ &&
                      s->avctx->active_thread_type & FF_THREAD_SLICE) ?
                     s->avctx->thread_count : 1;
     BufferPoolContext *const pools = &s->buffer_pools;

@@ -44,11 +44,15 @@
 #include "threadframe.h"
 #include "videodsp.h"
 
+#include "jxrec.h"
+
 #define H264_MAX_PICTURE_COUNT 36
 
 /* Compiling in interlaced support reduces the speed
  * of progressive decoding by about 2%. */
+#ifndef JX_SIMPLE
 #define ALLOW_INTERLACE
+#endif
 
 #define FMO 0
 
@@ -74,10 +78,10 @@
 #define FIELD_PICTURE(h) 0
 #undef  IS_INTERLACED
 #define IS_INTERLACED(mb_type) 0
-#define LEFT_MBS 1
+#define LEFT_MBS 2   /* the structure must look the same as in the other files */
 #define LTOP     0
-#define LBOT     0
-#define LEFT(i)  0
+#define LBOT     1
+#define LEFT(i)  (i)
 #endif
 #define FIELD_OR_MBAFF_PICTURE(h) (FRAME_MBAFF(h) || FIELD_PICTURE(h))
 
@@ -87,7 +91,11 @@
 
 #define CHROMA(h)    ((h)->ps.sps->chroma_format_idc)
 #define CHROMA422(h) ((h)->ps.sps->chroma_format_idc == 2)
+#ifdef JX_SIMPLE
+#define CHROMA444(h) 0
+#else
 #define CHROMA444(h) ((h)->ps.sps->chroma_format_idc == 3)
+#endif
 
 #define IS_REF0(a)         ((a) & MB_TYPE_REF0)
 #define IS_8x8DCT(a)       ((a) & MB_TYPE_8x8DCT)
@@ -315,6 +323,7 @@ typedef struct H264SliceContext {
     /**
      * Cabac
      */
+    JxRec jx;                    ///< where this slice writes its records
     CABACContext cabac;
     uint8_t cabac_state[1024];
     int cabac_init_idc;
@@ -336,7 +345,8 @@ typedef struct H264SliceContext {
  * H264Context
  */
 typedef struct H264Context {
-    const AVClass *class;
+    const AVClass *class;        ///< must stay first
+    JxPic jx;                    ///< the picture whose records are being written
     AVCodecContext *avctx;
     VideoDSPContext vdsp;
     H264DSPContext h264dsp;
@@ -618,6 +628,17 @@ int ff_h264_decode_mb_cavlc(const H264Context *h, H264SliceContext *sl);
  * @return 0 if OK, ER_AC_ERROR / ER_DC_ERROR / ER_MV_ERROR on error
  */
 int ff_h264_decode_mb_cabac(const H264Context *h, H264SliceContext *sl);
+int ff_h264_decode_mb_cabac_rec(const H264Context *h, H264SliceContext *sl);
+int ff_h264_decode_mb_cavlc_rec(const H264Context *h, H264SliceContext *sl);
+void jx_init_vlc_rec(void);
+int ff_h264_decode_mb_cabac_rec10(const H264Context *h, H264SliceContext *sl);
+int ff_h264_decode_mb_cavlc_rec10(const H264Context *h, H264SliceContext *sl);
+void jx_init_vlc_rec10(void);
+int ff_h264_decode_mb_cabac_recf(const H264Context *h, H264SliceContext *sl);
+int ff_h264_decode_mb_cavlc_recf(const H264Context *h, H264SliceContext *sl);
+void jx_init_vlc_recf(void);
+int ff_h264_decode_mb_cabac_simple(const H264Context *h, H264SliceContext *sl);
+void jx_unused_init(const H264Context *h, H264SliceContext *sl);
 
 void ff_h264_init_cabac_states(const H264Context *h, H264SliceContext *sl);
 

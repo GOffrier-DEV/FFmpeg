@@ -238,6 +238,11 @@ static void decoded_frames_free(DecodedFrames *df)
  * not provide an update_thread_context method, or if the codec returns
  * before calling it.
  */
+#ifdef JX_POOL
+void jx_th_new(void);
+#else
+#define jx_th_new() (void)0
+#endif
 static attribute_align_arg void *frame_worker_thread(void *arg)
 {
     PerThreadContext *p = arg;
@@ -254,6 +259,7 @@ static attribute_align_arg void *frame_worker_thread(void *arg)
             pthread_cond_wait(&p->input_cond, &p->mutex);
 
         if (p->die) break;
+        jx_th_new();
 
         if (!codec->update_thread_context)
             ff_thread_finish_setup(avctx);

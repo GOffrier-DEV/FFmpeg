@@ -175,6 +175,8 @@ enum Imode {
  */
 typedef struct VC1Context{
     MpegEncContext s;
+    struct JxWmvJob *jx;          ///< set: record the macroblocks there, draw nothing
+    struct JxWmvPipe *jx_wmv_pipe;    ///< set: pictures go through the threads of jx_wmv_pipe.c
     GetBitContext gb;
     IntraX8Context x8;
     H264ChromaContext h264chroma;

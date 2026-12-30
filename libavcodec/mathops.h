@@ -172,6 +172,11 @@ if ((y) < (x)) {\
     } while (0)
 #endif
 
+extern const uint32_t ff_jx_pow[32];                                        /* 1 << n */
+#if HAVE_BIGENDIAN && defined __clang__
+#define NEG_USR32(a, s) (__builtin_constant_p(s) ? ((uint32_t)(a)) >> (32 - (s)) : (uint32_t)(((uint64_t)(uint32_t)(a) * ff_jx_pow[s]) >> 32))
+#define NEG_SSR32(a, s) (__builtin_constant_p(s) ? ((int32_t)(a)) >> (32 - (s)) : (int32_t)(((int64_t)(int32_t)(a) * ff_jx_pow[s]) >> 32))
+#endif
 #ifndef NEG_SSR32
 #   define NEG_SSR32(a,s) ((( int32_t)(a))>>(32-(s)))
 #endif

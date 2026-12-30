@@ -27,6 +27,7 @@
 #define AVCODEC_GET_BITS_H
 
 #include <stdint.h>
+#include <string.h>
 
 #include "libavutil/common.h"
 #include "libavutil/intreadwrite.h"
@@ -199,7 +200,11 @@ static inline unsigned int show_bits(GetBitContext *s, int n);
 # define UPDATE_CACHE_BE_32(name, gb) UPDATE_CACHE_BE_EXT(name, (gb), 64, 32)
 
 # define UPDATE_CACHE_LE(name, gb) UPDATE_CACHE_LE_EXT(name, (gb), 32, 32)
+#if HAVE_BIGENDIAN && defined __clang__
+# define UPDATE_CACHE_BE(name, gb) name ## _cache = AV_RB32((gb)->buffer + (name ## _index >> 3)) * ff_jx_pow[name ## _index & 7]
+#else
 # define UPDATE_CACHE_BE(name, gb) UPDATE_CACHE_BE_EXT(name, (gb), 32, 32)
+#endif
 
 #ifdef BITSTREAM_READER_LE
 
@@ -396,8 +401,12 @@ static inline unsigned int get_bits1(GetBitContext *s)
     result >>= index & 7;
     result  &= 1;
 #else
+#if HAVE_BIGENDIAN && defined __clang__
+    result = ((unsigned)result * ff_jx_pow[index & 7]) >> 7 & 1;
+#else
     result <<= index & 7;
     result >>= 8 - 1;
+#endif
 #endif
 #if !UNCHECKED_BITSTREAM_READER
     if (s->index < s->size_in_bits_plus8)
@@ -570,6 +579,66 @@ static inline const uint8_t *align_get_bits(GetBitContext *s)
  * If the vlc code is invalid and max_depth>1, then the number of bits removed
  * is undefined.
  */
+#if HAVE_BIGENDIAN && defined __clang__
+static av_always_inline uint32_t jx_wmv_elem(const VLCElem *e) { uint32_t w; memcpy(&w, e, 4); return w; }
+#define GET_VLC(code, name, gb, table, bits, max_depth)         \
+    do {                                                        \
+        unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
+        uint32_t w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; int n_ = (int16_t)w_;                        \
+                                                                \
+        if (max_depth > 1 && n_ < 0) {                          \
+            LAST_SKIP_BITS(name, gb, bits);                     \
+            UPDATE_CACHE(name, gb);                             \
+                                                                \
+            int nb__bits = -n_;                                 \
+                                                                \
+            idx_ = SHOW_UBITS(name, gb, nb__bits) + code;       \
+            w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; n_ = (int16_t)w_;                             \
+            if (max_depth > 2 && n_ < 0) {                      \
+                LAST_SKIP_BITS(name, gb, nb__bits);             \
+                UPDATE_CACHE(name, gb);                         \
+                                                                \
+                nb__bits = -n_;                                 \
+                                                                \
+                idx_ = SHOW_UBITS(name, gb, nb__bits) + code;   \
+                w_ = jx_wmv_elem(&table[idx_]); code = (int32_t)w_ >> 16; n_ = (int16_t)w_;                         \
+            }                                                   \
+        }                                                       \
+        SKIP_BITS(name, gb, n_);                                \
+    } while (0)
+
+#define GET_RL_VLC(level, run, name, gb, table, bits,  \
+                   max_depth, need_update)                      \
+    do {                                                        \
+        unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
+        uint32_t w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; int n_ = (int8_t)(w_ >> 8);                       \
+                                                                \
+        if (max_depth > 1 && n_ < 0) {                          \
+            SKIP_BITS(name, gb, bits);                          \
+            if (need_update) {                                  \
+                UPDATE_CACHE(name, gb);                         \
+            }                                                   \
+                                                                \
+            int nb__bits = -n_;                                 \
+                                                                \
+            idx_  = SHOW_UBITS(name, gb, nb__bits) + level;     \
+            w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; n_ = (int8_t)(w_ >> 8);                           \
+            if (max_depth > 2 && n_ < 0) {                      \
+                LAST_SKIP_BITS(name, gb, nb__bits);             \
+                if (need_update) {                              \
+                    UPDATE_CACHE(name, gb);                     \
+                }                                               \
+                nb__bits = -n_;                                 \
+                                                                \
+                idx_  = SHOW_UBITS(name, gb, nb__bits) + level; \
+                w_ = jx_wmv_elem(&table[idx_]); level = (int32_t)w_ >> 16; n_ = (int8_t)(w_ >> 8);                       \
+            }                                                   \
+        }                                                       \
+        run = w_ & 255;                                  \
+        SKIP_BITS(name, gb, n_);                                \
+    } while (0)
+
+#else
 #define GET_VLC(code, name, gb, table, bits, max_depth)         \
     do {                                                        \
         unsigned idx_ = SHOW_UBITS(name, gb, bits);             \
@@ -632,6 +701,8 @@ static inline const uint8_t *align_get_bits(GetBitContext *s)
         run = table[idx_].run;                                  \
         SKIP_BITS(name, gb, n_);                                \
     } while (0)
+
+#endif
 
 /**
  * Parse a vlc code.

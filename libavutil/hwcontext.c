@@ -72,6 +72,7 @@ static const HWContextType * const hw_table[] = {
 #if CONFIG_OHCODEC
     &ff_hwcontext_type_oh,
 #endif
+    &ff_hwcontext_type_xenon,
     NULL,
 };
 
@@ -90,6 +91,7 @@ static const char *const hw_type_names[] = {
     [AV_HWDEVICE_TYPE_VULKAN] = "vulkan",
     [AV_HWDEVICE_TYPE_AMF] = "amf",
     [AV_HWDEVICE_TYPE_OHCODEC] = "ohcodec",
+    [AV_HWDEVICE_TYPE_XENON] = "xenon",
 };
 
 typedef struct FFHWDeviceContext {

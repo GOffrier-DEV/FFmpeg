@@ -31,6 +31,7 @@ OBJS = ac3_parser.o                                                     \
        adts_parser.o                                                    \
        allcodecs.o                                                      \
        avcodec.o                                                        \
+       xenon_av.o                                                       \
        avdct.o                                                          \
        packet.o                                                         \
        bitstream.o                                                      \
@@ -425,11 +426,7 @@ OBJS-$(CONFIG_H263_ENCODER)            += mpeg4video.o  \
                                           h263.o ituh263enc.o h263data.o
 OBJS-$(CONFIG_H263_V4L2M2M_DECODER)    += v4l2_m2m_dec.o
 OBJS-$(CONFIG_H263_V4L2M2M_ENCODER)    += v4l2_m2m_enc.o
-OBJS-$(CONFIG_H264_DECODER)            += h264dec.o h264_cabac.o h264_cavlc.o \
-                                          h264_direct.o h264_loopfilter.o  \
-                                          h264_mb.o h264_picture.o \
-                                          h264_refs.o \
-                                          h264_slice.o h264data.o h274.o
+OBJS-$(CONFIG_H264_DECODER)            += h264dec.o h264_cabac.o h264_cabac_simple.o h264_cabac_rec.o h264_cavlc_rec.o h264_cabac_rec10.o h264_cavlc_rec10.o h264_cabac_recf.o h264_cavlc_recf.o jxh264_av.o h264_cavlc.o h264_direct.o h264_loopfilter.o h264_mb.o h264_picture.o h264_refs.o h264_slice.o h264data.o h274.o
 OBJS-$(CONFIG_H264_AMF_ENCODER)        += amfenc_h264.o
 OBJS-$(CONFIG_H264_AMF_DECODER)        += amfdec.o
 OBJS-$(CONFIG_H264_CUVID_DECODER)      += cuviddec.o
@@ -783,7 +780,7 @@ OBJS-$(CONFIG_VB_DECODER)              += vb.o
 OBJS-$(CONFIG_VBN_DECODER)             += vbndec.o
 OBJS-$(CONFIG_VBN_ENCODER)             += vbnenc.o
 OBJS-$(CONFIG_VBLE_DECODER)            += vble.o
-OBJS-$(CONFIG_VC1_DECODER)             += vc1dec.o vc1_block.o vc1_loopfilter.o \
+OBJS-$(CONFIG_VC1_DECODER)             += vc1dec.o jx_wmv_pipe.o jx_wmv_lists.o vc1_block.o vc1_loopfilter.o \
                                           vc1_mc.o vc1_pred.o vc1.o vc1data.o \
                                           msmpeg4_vc1_data.o wmv2data.o
 OBJS-$(CONFIG_VC1_CUVID_DECODER)       += cuviddec.o

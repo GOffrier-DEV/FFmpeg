@@ -896,11 +896,28 @@ unhandled:
     return s->mb_height - 1;
 }
 
+
+#if HAVE_BIGENDIAN && defined JX_M2_PROF
+extern unsigned long long jx_m2_t[16]; extern int jx_m2_prof;
+#define JX_M2_T(i, ...) do { if (jx_m2_prof) { unsigned long long jx_m2_a = __builtin_ppc_get_timebase(); __VA_ARGS__; jx_m2_t[i] += __builtin_ppc_get_timebase() - jx_m2_a; } else { __VA_ARGS__; } } while (0)
+#else
+#define JX_M2_T(i, ...) do { __VA_ARGS__; } while (0)
+#endif
+#if HAVE_BIGENDIAN
+void jxv_m2_put(uint8_t *d, ptrdiff_t s, int16_t *b, int kind); void jxv_m2_add(uint8_t *d, ptrdiff_t s, int16_t *b, int kind);
+#define JX_M2_PUT(d, l, i) do { if (s->jx_m2_fast) jxv_m2_put(d, l, block[i], s->jx_m2_kind[i]); else s->idsp.idct_put(d, l, block[i]); } while (0)
+#else
+#define JX_M2_PUT(d, l, i) s->idsp.idct_put(d, l, block[i])
+#endif
+#include "jx_wmv_time.h"
 /* add block[] to dest[] */
 static inline void add_dct(MpegEncContext *s,
                            int16_t block[][64], int i, uint8_t *dest, int line_size)
 {
     if (s->block_last_index[i] >= 0) {
+#if HAVE_BIGENDIAN
+        if (s->jx_m2_fast) { jxv_m2_add(dest, line_size, block[i], s->jx_m2_kind[i]); return; }
+#endif
         s->idsp.idct_add(dest, line_size, block[i]);
     }
 }
@@ -986,12 +1003,12 @@ void mpv_reconstruct_mb_internal(MpegEncContext *s, int16_t block[12][64],
                 op_qpix = s->qdsp.put_no_rnd_qpel_pixels_tab;
             }
             if (s->mv_dir & MV_DIR_FORWARD) {
-                ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 0, s->last_pic.data, op_pix, op_qpix);
+                JX_M2_T(2, JX_WMV_S(3, ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 0, s->last_pic.data, op_pix, op_qpix)));
                 op_pix  = s->hdsp.avg_pixels_tab;
                 op_qpix = s->qdsp.avg_qpel_pixels_tab;
             }
             if (s->mv_dir & MV_DIR_BACKWARD) {
-                ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 1, s->next_pic.data, op_pix, op_qpix);
+                JX_M2_T(3, JX_WMV_S(3, ff_mpv_motion(s, dest_y, dest_cb, dest_cr, 1, s->next_pic.data, op_pix, op_qpix)));
             }
         }
 
@@ -1079,28 +1096,28 @@ void mpv_reconstruct_mb_internal(MpegEncContext *s, int16_t block[12][64],
                 }
             }
         } else {
-            s->idsp.idct_put(dest_y,                           dct_linesize, block[0]);
-            s->idsp.idct_put(dest_y              + block_size, dct_linesize, block[1]);
-            s->idsp.idct_put(dest_y + dct_offset,              dct_linesize, block[2]);
-            s->idsp.idct_put(dest_y + dct_offset + block_size, dct_linesize, block[3]);
+            JX_M2_PUT(dest_y,                           dct_linesize, 0);
+            JX_M2_PUT(dest_y              + block_size, dct_linesize, 1);
+            JX_M2_PUT(dest_y + dct_offset,              dct_linesize, 2);
+            JX_M2_PUT(dest_y + dct_offset + block_size, dct_linesize, 3);
 
             if (!CONFIG_GRAY || !(s->avctx->flags & AV_CODEC_FLAG_GRAY)) {
                 if (s->chroma_y_shift) {
-                    s->idsp.idct_put(dest_cb, uvlinesize, block[4]);
-                    s->idsp.idct_put(dest_cr, uvlinesize, block[5]);
+                    JX_M2_PUT(dest_cb, uvlinesize, 4);
+                    JX_M2_PUT(dest_cr, uvlinesize, 5);
                 } else {
                     dct_linesize = uvlinesize << s->interlaced_dct;
                     dct_offset   = s->interlaced_dct ? uvlinesize : uvlinesize*block_size;
 
-                    s->idsp.idct_put(dest_cb,              dct_linesize, block[4]);
-                    s->idsp.idct_put(dest_cr,              dct_linesize, block[5]);
-                    s->idsp.idct_put(dest_cb + dct_offset, dct_linesize, block[6]);
-                    s->idsp.idct_put(dest_cr + dct_offset, dct_linesize, block[7]);
+                    JX_M2_PUT(dest_cb,              dct_linesize, 4);
+                    JX_M2_PUT(dest_cr,              dct_linesize, 5);
+                    JX_M2_PUT(dest_cb + dct_offset, dct_linesize, 6);
+                    JX_M2_PUT(dest_cr + dct_offset, dct_linesize, 7);
                     if (!s->chroma_x_shift) { //Chroma444
-                        s->idsp.idct_put(dest_cb + block_size,              dct_linesize, block[8]);
-                        s->idsp.idct_put(dest_cr + block_size,              dct_linesize, block[9]);
-                        s->idsp.idct_put(dest_cb + block_size + dct_offset, dct_linesize, block[10]);
-                        s->idsp.idct_put(dest_cr + block_size + dct_offset, dct_linesize, block[11]);
+                        JX_M2_PUT(dest_cb + block_size,              dct_linesize, 8);
+                        JX_M2_PUT(dest_cr + block_size,              dct_linesize, 9);
+                        JX_M2_PUT(dest_cb + block_size + dct_offset, dct_linesize, 10);
+                        JX_M2_PUT(dest_cr + block_size + dct_offset, dct_linesize, 11);
                     }
                 }
             } //gray

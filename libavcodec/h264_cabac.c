@@ -37,6 +37,9 @@
 #include "h264dec.h"
 #include "h264data.h"
 #include "h264_mvpred.h"
+#ifdef JX_REC
+#include "jxcells.h"
+#endif
 #include "mpegutils.h"
 
 #if ARCH_X86
@@ -1649,7 +1652,7 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
 #define CC &cc
     CABACContext cc;
     cc.range     = sl->cabac.range;
-    cc.low       = sl->cabac.low;
+    cc.val = sl->cabac.val; cc.bits = sl->cabac.bits;
     cc.bytestream= sl->cabac.bytestream;
 #if !UNCHECKED_BITSTREAM_READER || ARCH_AARCH64
     cc.bytestream_end = sl->cabac.bytestream_end;
@@ -1719,6 +1722,14 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
         }
     }
 
+#ifdef JX_REC
+#define JX_ONE(j)  get_cabac_bypass_sign( CC, -1)
+#define JX_MANY(j) get_cabac_bypass_sign( CC, -coeff_abs )
+    const int jx_single = coeff_count == 1 && index[0] == 0 && max_coeff == 16; if (!is_dc) block = sl->jx.cell->v;
+#else
+#define JX_ONE(j)  (get_cabac_bypass_sign( CC, -qmul[j]) + 32) >> 6
+#define JX_MANY(j) ((int)(get_cabac_bypass_sign( CC, -coeff_abs ) * qmul[j] + 32)) >> 6
+#endif
 #define STORE_BLOCK(type) \
     do { \
         uint8_t *ctx = coeff_abs_level1_ctx[node_ctx] + abs_level_m1_ctx_base; \
@@ -1730,7 +1741,7 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
             if( is_dc ) { \
                 ((type*)block)[j] = get_cabac_bypass_sign( CC, -1); \
             }else{ \
-                ((type*)block)[j] = (get_cabac_bypass_sign( CC, -qmul[j]) + 32) >> 6; \
+                ((type*)block)[j] = JX_ONE(j); \
             } \
         } else { \
             unsigned coeff_abs = 2; \
@@ -1757,19 +1768,27 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
             if( is_dc ) { \
                 ((type*)block)[j] = get_cabac_bypass_sign( CC, -coeff_abs ); \
             }else{ \
-                ((type*)block)[j] = ((int)(get_cabac_bypass_sign( CC, -coeff_abs ) * qmul[j] + 32)) >> 6; \
+                ((type*)block)[j] = JX_MANY(j); \
             } \
         } \
     } while ( coeff_count );
 
-    if (h->pixel_shift) {
+#ifdef JX_REC
+#define JX_WIDE 0            /* cells hold 16 bit levels, also with 10 bit samples */
+#else
+#define JX_WIDE h->pixel_shift
+#endif
+    if (JX_WIDE) {
         STORE_BLOCK(int32_t)
     } else {
         STORE_BLOCK(int16_t)
     }
+#ifdef JX_REC
+    if (!is_dc) { if (max_coeff == 64) jx_done8(sl, n); else jx_done4(sl, n, jx_single); }
+#endif
 #ifdef CABAC_ON_STACK
             sl->cabac.range     = cc.range     ;
-            sl->cabac.low       = cc.low       ;
+            sl->cabac.val = cc.val; sl->cabac.bits = cc.bits;
             sl->cabac.bytestream= cc.bytestream;
 #endif
 
@@ -1881,6 +1900,9 @@ static av_always_inline void decode_cabac_luma_residual(const H264Context *h, H2
         AV_ZERO128(sl->mb_luma_dc[p]+16);
         AV_ZERO128(sl->mb_luma_dc[p]+24);
         decode_cabac_residual_dc(h, sl, sl->mb_luma_dc[p], ctx_cat[0][p], LUMA_DC_BLOCK_INDEX+p, scan, 16);
+#ifdef JX_REC
+        if (sl->non_zero_count_cache[scan8[LUMA_DC_BLOCK_INDEX]]) jx_luma_dc(h, sl);
+#endif
 
         if( cbp&15 ) {
             qmul = h->ps.pps->dequant4_coeff[p][qscale];
@@ -2041,11 +2063,7 @@ decode_intra_mb:
         // We assume these blocks are very rare so we do not optimize it.
         // FIXME The two following lines get the bitstream position in the cabac
         // decode, I think it should be done by a function in cabac.h (or cabac.c).
-        ptr= sl->cabac.bytestream;
-        if(sl->cabac.low&0x1) ptr--;
-        if(CABAC_BITS==16){
-            if(sl->cabac.low&0x1FF) ptr--;
-        }
+        ptr = sl->cabac.bytestream - ((sl->cabac.bits - 9) >> 3); /* the 9 bits under comparison count as read, the rest does not; then to the next byte */
 
         // The pixels are stored in the same order as levels in h->mb array.
         if ((int) (sl->cabac.bytestream_end - ptr) < mb_size)
@@ -2079,12 +2097,18 @@ decode_intra_mb:
                 for( i = 0; i < 16; i+=4 ) {
                     int pred = pred_intra_mode(h, sl, i);
                     int mode = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
+#ifdef JX_REC
+                    JX_PRED8(i, mode);
+#endif
                     fill_rectangle(&sl->intra4x4_pred_mode_cache[scan8[i]], 2, 2, 8, mode, 1);
                 }
             } else {
                 for( i = 0; i < 16; i++ ) {
                     int pred = pred_intra_mode(h, sl, i);
-                    sl->intra4x4_pred_mode_cache[scan8[i]] = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
+                    sl->intra4x4_pred_mode_cache[scan8[i]] = pred = decode_cabac_mb_intra4x4_pred_mode(sl, pred);
+#ifdef JX_REC
+                    JX_PRED4(i, pred);
+#endif
 
                     ff_tlog(h->avctx, "i4x4 pred=%d mode=%d\n", pred,
                             sl->intra4x4_pred_mode_cache[scan8[i]]);
@@ -2466,9 +2490,14 @@ decode_intra_mb:
         } else /* yuv420 */ {
             if( cbp&0x30 ){
                 int c;
+#ifdef JX_REC
+                for (c = 0; c < 2; c++) decode_cabac_residual_dc(h, sl, sl->jx.cell->v + 4 * c, 3, CHROMA_DC_BLOCK_INDEX + c, jx_dc_scan, 4);
+                jx_chroma_dc(h, sl, !!IS_INTRA(mb_type));
+#else
                 for (c = 0; c < 2; c++)
                     decode_cabac_residual_dc(h, sl, sl->mb + ((256 + 16 * 16 * c) << pixel_shift),
                                              3, CHROMA_DC_BLOCK_INDEX + c, ff_h264_chroma_dc_scan, 4);
+#endif
             }
 
             if( cbp&0x20 ) {

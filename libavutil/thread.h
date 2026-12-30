@@ -181,12 +181,13 @@ static inline int strict_pthread_once(pthread_once_t *once_control, void (*init_
 
 #else
 
-#define AVMutex char
+void jx_os_yield(void);
+#define AVMutex int
 #define AV_MUTEX_INITIALIZER 0
 
-static inline int ff_mutex_init(AVMutex *mutex, const void *attr){ return 0; }
-static inline int ff_mutex_lock(AVMutex *mutex){ return 0; }
-static inline int ff_mutex_unlock(AVMutex *mutex){ return 0; }
+static inline int ff_mutex_init(AVMutex *mutex, const void *attr){ *mutex = 0; return 0; }
+static inline int ff_mutex_lock(AVMutex *mutex){ while (__atomic_exchange_n(mutex, 1, __ATOMIC_ACQUIRE)) jx_os_yield(); return 0; }
+static inline int ff_mutex_unlock(AVMutex *mutex){ __atomic_store_n(mutex, 0, __ATOMIC_RELEASE); return 0; }
 static inline int ff_mutex_destroy(AVMutex *mutex){ return 0; }
 
 #define AVCond char
@@ -199,15 +200,15 @@ static inline int ff_cond_wait(AVCond *cond, AVMutex *mutex){ return 0; }
 static inline int ff_cond_timedwait(AVCond *cond, AVMutex *mutex,
                                     const void *abstime){ return 0; }
 
-#define AVOnce char
+#define AVOnce int
 #define AV_ONCE_INIT 0
 
-static inline int ff_thread_once(char *control, void (*routine)(void))
+static inline int ff_thread_once(AVOnce *control, void (*routine)(void))
 {
-    if (!*control) {
-        routine();
-        *control = 1;
-    }
+    int none = 0;
+    if (__atomic_load_n(control, __ATOMIC_ACQUIRE) == 2) return 0;
+    if (__atomic_compare_exchange_n(control, &none, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) { routine(); __atomic_store_n(control, 2, __ATOMIC_RELEASE); }
+    else while (__atomic_load_n(control, __ATOMIC_ACQUIRE) != 2) jx_os_yield();
     return 0;
 }
 

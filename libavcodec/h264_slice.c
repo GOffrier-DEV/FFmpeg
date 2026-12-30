@@ -305,6 +305,7 @@ static void copy_picture_range(H264Picture **to, H264Picture *const *from, int c
 
 static void color_frame(AVFrame *frame, const int c[4])
 {
+    return;      /* the planes are no memory */
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
 
     av_assert0(desc->flags & AV_PIX_FMT_FLAG_PLANAR);
@@ -833,7 +834,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
             // and vaQueryCodingProfile() defined in libva.
             *fmt++ = AV_PIX_FMT_VAAPI;
 #endif
-            *fmt++ = AV_PIX_FMT_YUV420P10;
+            *fmt++ = AV_PIX_FMT_XENON;
         }
         break;
     case 12:
@@ -901,10 +902,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
 #if CONFIG_H264_VAAPI_HWACCEL
             *fmt++ = AV_PIX_FMT_VAAPI;
 #endif
-            if (h->avctx->color_range == AVCOL_RANGE_JPEG)
-                *fmt++ = AV_PIX_FMT_YUVJ420P;
-            else
-                *fmt++ = AV_PIX_FMT_YUV420P;
+            *fmt++ = AV_PIX_FMT_XENON;                 /* this decoder writes records, no samples */
         }
         break;
     default:
@@ -975,6 +973,8 @@ static int h264_slice_header_init(H264Context *h)
     ff_set_sar(h->avctx, sps->vui.sar);
     av_pix_fmt_get_chroma_sub_sample(h->avctx->pix_fmt,
                                      &h->chroma_x_shift, &h->chroma_y_shift);
+    if (h->avctx->pix_fmt == AV_PIX_FMT_XENON)
+        h->chroma_x_shift = h->chroma_y_shift = 1;            /* the parser asks for them, and a hardware format has none: 4:2:0 */
 
     if (sps->timing_info_present_flag) {
         int64_t den = sps->time_scale;
@@ -1394,6 +1394,7 @@ static int h264_select_output_frame(H264Context *h)
  * slice in a field (or a frame). It decides whether we are decoding a new frame
  * or a second field in a pair and does the necessary setup.
  */
+static int jx_setup(H264Context *h);
 static int h264_field_start(H264Context *h, const H264SliceContext *sl,
                             const H2645NAL *nal, int first_slice)
 {
@@ -1694,7 +1695,7 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
             return ret;
     }
 
-    return 0;
+    return jx_setup(h);
 }
 
 static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
@@ -2439,8 +2440,23 @@ static int fill_filter_caches(const H264Context *h, H264SliceContext *sl, int mb
     return 0;
 }
 
+
+int JX_front_only = 1, JX_check = 0; uint64_t JX_state = 0; uint64_t jx_sum(void); uint64_t jx_sum(void) { return JX_state; } void jx_want_sum(int on); void jx_want_sum(int on) { JX_check = on; JX_state = 0; }
+#define jx_add(v) do { H = (H ^ (uint64_t)(v)) * 1099511628211u; H ^= H >> 29; } while (0)
+static av_noinline void jx_check(const H264Context *h, H264SliceContext *sl)   /* everything the pixel stage would get for one macroblock */
+{
+    const int xy = sl->mb_xy, t = h->cur_pic.mb_type[xy]; int i, l, x, y; uint64_t H = 14695981039346656037u; jx_add(h->poc.frame_num); jx_add(h->cur_pic_ptr->poc); jx_add(xy); jx_add(t); if (!IS_SKIP(t)) jx_add(h->cbp_table[xy]); /* CAVLC leaves the old value for skipped ones */ jx_add(h->cur_pic.qscale_table[xy]); jx_add(sl->chroma_qp[0] * 256 + sl->chroma_qp[1]);
+    for (i = 0; i < 48; i++) jx_add(h->non_zero_count[xy][i]);
+    if (IS_INTRA_PCM(t)) { for (i = 0; i < 384; i++) jx_add(sl->intra_pcm_ptr[i]); }
+    else if (IS_INTRA(t)) { jx_add(sl->chroma_pred_mode); if (IS_INTRA4x4(t)) for (i = 0; i < 16; i++) jx_add(sl->intra4x4_pred_mode_cache[scan8[i]]); else jx_add(sl->intra16x16_pred_mode); jx_add(sl->topright_samples_available); jx_add(sl->topleft_samples_available); }
+    else for (l = 0; l < sl->list_count; l++) { if (!USES_LIST(t, l)) continue; /* the arrays of an unused list hold what the last picture left there */ for (i = 0; i < 4; i++) jx_add((uint8_t)h->cur_pic.ref_index[l][4 * xy + i]); for (y = 0; y < 4; y++) for (x = 0; x < 4; x++) { const int16_t *m = h->cur_pic.motion_val[l][h->mb2b_xy[xy] + x + y * h->b_stride]; jx_add((uint16_t)m[0] * 65536u + (uint16_t)m[1]); } }
+    if (!IS_SKIP(t)) { if (h->pixel_shift) { int32_t *b = (int32_t *)sl->mb; for (i = 0; i < 768; i++) if (b[i]) { jx_add(i * 4294967296u + (uint32_t)b[i]); b[i] = 0; } } else { int16_t *b = sl->mb; for (i = 0; i < 768; i++) if (b[i]) { jx_add(i * 4294967296u + (uint16_t)b[i]); b[i] = 0; } }
+        if (IS_INTRA16x16(t)) for (l = 0; l < (CHROMA444(h) ? 3 : 1); l++) for (i = 0; i < 16; i++) jx_add(h->pixel_shift ? (uint32_t)((int32_t *)sl->mb_luma_dc[l])[i] : (uint16_t)sl->mb_luma_dc[l][i]); }
+    __atomic_fetch_add(&JX_state, H, __ATOMIC_RELAXED);
+}
 static void loop_filter(const H264Context *h, H264SliceContext *sl, int start_x, int end_x)
 {
+    if (JX_front_only) return;
     uint8_t *dest_y, *dest_cb, *dest_cr;
     int linesize, uvlinesize, mb_x, mb_y;
     const int end_mb_y       = sl->mb_y + FRAME_MBAFF(h);
@@ -2529,6 +2545,8 @@ static void decode_finish_row(const H264Context *h, H264SliceContext *sl)
     int height         =  16      << FRAME_MBAFF(h);
     int deblock_border = (16 + 4) << FRAME_MBAFF(h);
 
+    if (JX_front_only) { if (!h->droppable && !h->er.error_occurred) ff_thread_report_progress(&h->cur_pic_ptr->tf, FFMIN(top + height, pic_height) - 1, h->picture_structure == PICT_BOTTOM_FIELD); return; }
+
     if (sl->deblocking_filter) {
         if ((top + height) >= pic_height)
             height += deblock_border;
@@ -2565,6 +2583,60 @@ static void er_add_slice(H264SliceContext *sl,
     }
 }
 
+#ifndef JX_PRE
+#define JX_PRE 0
+#endif
+#if JX_PRE && defined(__powerpc__)
+#define TOUCH(p) __asm__ volatile("dcbt 0,%0" :: "r"(p))
+static av_always_inline void jx_prefetch(const H264Context *h, const H264SliceContext *sl)
+{
+    const int xy = sl->mb_x + sl->mb_y * h->mb_stride; int l, y; if (sl->mb_x & 7) { if (JX_PRE & 8 && !(sl->mb_x & 1)) TOUCH(h->non_zero_count[xy + 8]); return; }
+    if (JX_PRE & 4) { TOUCH(sl->cabac.bytestream + 256); TOUCH(sl->cabac.bytestream + 384); }
+    for (l = 0; l < sl->list_count; l++) {
+        const int16_t (*m)[2] = (const int16_t (*)[2])h->cur_pic.motion_val[l] + h->mb2b_xy[xy] + 48;
+        if (JX_PRE & 1) for (y = 0; y < 4; y++) TOUCH(m + y * h->b_stride);
+        if (JX_PRE & 2 && sl->mb_y) TOUCH(m - h->b_stride);
+    }
+    if (JX_PRE & 1) TOUCH(h->cur_pic.mb_type + xy + 32);
+    if (JX_PRE & 2 && sl->slice_type_nos == AV_PICTURE_TYPE_B && sl->ref_list[1][0].parent) { const H264Picture *c = sl->ref_list[1][0].parent; const int16_t (*m)[2] = (const int16_t (*)[2])c->motion_val[0] + h->mb2b_xy[xy] + 48; TOUCH(m); TOUCH(m + 3 * h->b_stride); TOUCH(c->mb_type + xy + 32); TOUCH(c->ref_index[0] + 4 * xy + 64); }
+}
+#else
+#define jx_prefetch(h, sl) (void)0
+#endif
+#include "h264data.h"
+#include "records_ffmpeg.h"
+#include "jxmb.h"
+#define JX_FAST 1
+static av_unused av_noinline void jx_slow(const H264Context *h, H264SliceContext *sl)
+{
+    JxRec *r = &sl->jx; int used = 0, n; H264Fine f; const uint32_t k = h->jx.fine_count; n = jr_mb(h, sl, sl->slice_num - 1, h->jx.mbs + jx_addr(h, sl), r->cell, r->base_number + (r->cell - r->base), &f, k, &used);
+    if (used) { h->jx.fines[k] = f; ((H264Context *)h)->jx.fine_count++; } r->cell += n; if (!IS_SKIP(h->cur_pic.mb_type[sl->mb_xy])) memset(sl->mb, 0, 1536 << h->pixel_shift);      /* the inverse transform would have cleared it; one thread only */
+}
+static av_noinline void jx_row(const H264Context *hc, int row) { JxPic *p = &((H264Context *)hc)->jx; if (!p->failed) { p->head->fines = p->fine_count; jxr_row(p, row); } }
+static av_noinline void jx_conceal(H264Context *h, int to, int slice)     /* macroblocks that never came: copied from the first reference, grey in I pictures */
+{
+    JxPic *p = &h->jx; const H264Slice *s = p->slices + slice; const int w = h->mb_width;
+    for (; p->next < to; ) {
+        const int o = p->next, at = p->mbaff ? ((o >> 1) / w * 2 + (o & 1)) * w + (o >> 1) % w : o; H264Mb *m = p->mbs + at; memset(m, 0, sizeof *m); m->slice = slice; m->qp = 26; if (s->type != 2 && s->refs[0]) { m->kind = JX_INTER; m->flags = JX_SKIP; memset(m->u.ref[1], -1, 4); } else { m->kind = JX_I16x16; m->modes = 2; } if (p->mbaff && (o & 1)) m->flags |= m[-w].flags & JX_FIELD;      /* both macroblocks of a pair alike */
+        if (++p->next % (w << p->mbaff) == 0) jx_row(h, p->next / w - 1); }
+}
+static JxHandle *jx_handle(const H264Picture *p) { return p && p->f && p->f->buf[0] ? (JxHandle *)p->f->data[0] : NULL; }
+static int jx_setup(H264Context *h)     /* end of h264_field_start: in decoding order, one picture at a time */
+{
+    JxHandle *live[JX_LIVE]; int n = 0, i; JxPic *p = &h->jx; if (p->ticket) { jxh_drop(p->ticket); p->ticket = NULL; }
+    if (h->ps.sps->bit_depth_chroma != h->ps.sps->bit_depth_luma || h->ps.sps->chroma_format_idc != 1 || h->ps.sps->transform_bypass || !jxh_fits(h->mb_width, h->mb_height, h->ps.sps->bit_depth_luma, FIELD_PICTURE(h) || FRAME_MBAFF(h))) { p->refused = 1; return AVERROR_PATCHWELCOME; } p->started++;
+    for (i = 0; i < h->short_ref_count && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->short_ref[i]))) n++;
+    for (i = 0; i < 16 && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->long_ref[i]))) n++;
+    for (i = 0; h->delayed_pic[i] && n < JX_LIVE; i++) if ((live[n] = jx_handle(h->delayed_pic[i]))) n++;
+    jx_handle(h->cur_pic_ptr)->poc = h->cur_pic_ptr->poc; p->ticket = jxh_setup(jx_handle(h->cur_pic_ptr), live, n, jx_handle(h->next_output_pic)); return 0;
+}
+static void jx_begin(H264Context *h)
+{
+    JxPic *p = &h->jx; const SPS *sps = h->ps.sps; p->active = 0; if ((sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) || sps->bit_depth_chroma != sps->bit_depth_luma || sps->transform_bypass || sps->chroma_format_idc != 1 || h->mb_stride != h->mb_width + 1) return;
+    p->width = h->mb_width; p->deep = h->pixel_shift; p->field = FIELD_PICTURE(h); p->mbaff = FRAME_MBAFF(h); p->height = h->mb_height >> p->field; p->total = p->width * p->height; p->poc = h->cur_pic_ptr->poc * 4 + h->picture_structure; p->fine_count = p->failed = 0; p->solo = !(h->avctx->active_thread_type & FF_THREAD_SLICE); p->part = p->next = 0; if (!p->ticket) return; if (jxr_begin(p) < 0) return;
+    p->active = 1; jr_picture(h, p->head); p->head->target = jx_handle(h->cur_pic_ptr)->slot;
+}
+void jx_end(H264Context *h); void jx_end(H264Context *h) { JxPic *p = &h->jx; if (!p->active) return; if (p->next < p->width * p->height) { if (p->head->slices) jx_conceal(h, p->width * p->height, p->head->slices - 1); else p->failed = 1; } p->active = 0; if (h->current_slice > JX_MAX_SLICES) p->failed = 1; p->head->fines = p->fine_count; jxr_end(p); if (!p->failed) p->wrote++; }
 static int decode_slice(struct AVCodecContext *avctx, void *arg)
 {
     H264SliceContext *sl = arg;
@@ -2580,7 +2652,11 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
     if (ret < 0)
         return ret;
 
-    sl->mb_skip_run = -1;
+    sl->mb_skip_run = -1; int rec = !(h->jx.active && sl->slice_num <= JX_MAX_SLICES) ? 0 : h->jx.field || h->jx.mbaff ? 3 : h->jx.deep ? 2 : 1; sl->jx.cell = sl->jx.end = NULL;
+    if (rec) { int l, i; const int first = jx_order(h, sl); jr_slice(h, sl, h->jx.slices + sl->slice_num - 1); h->jx.head->slices = sl->slice_num;
+        for (l = 0; l < sl->list_count; l++) for (i = 0; i < sl->ref_count[l] && i < JX_MAX_REFS; i++) { const JxHandle *a = jx_handle(sl->ref_list[l][i].parent); const int f = h->jx.field, have = a && a->slot >= 0; h->jx.slices[sl->slice_num - 1].ref[l][i] = (have ? a->slot : h->jx.head->target) << f | (f && (have ? sl->ref_list[l][i].reference == PICT_BOTTOM_FIELD : h->picture_structure == PICT_TOP_FIELD)); }
+        if (first < h->jx.next) { rec = 0; h->jx.head->slices = FFMAX(sl->slice_num - 1, 1); } /* damaged or redundant: what is there stays */ else if (first > h->jx.next) jx_conceal((H264Context *)h, first, sl->slice_num - 1);
+         if (!h->jx.slices[sl->slice_num - 1].weights) h->jx.slices[sl->slice_num - 1].luma_shift = h->jx.slices[sl->slice_num - 1].chroma_shift = 0; /* else left over from an earlier slice of this thread */ if (!JX_FAST) memset(sl->mb, 0, sizeof sl->mb); /* pictures without records leave their coefficients there */ if (h->jx.mbaff && sl->pwt.use_weight == 2 && h->jx.field_weights) jr_fields(sl, h->jx.field_weights + sl->slice_num - 1); for (l = 0; l < 2; l++) for (i = 0; i < JX_MAX_REFS; i++) ((H264Context *)h)->jx.ref_poc[(sl->slice_num - 1) & 15][l][i] = l < sl->list_count && i < sl->ref_count[l] && sl->ref_list[l][i].parent ? sl->ref_list[l][i].parent->poc * 2 + (sl->ref_list[l][i].reference == PICT_BOTTOM_FIELD) : 0; }
 
     av_assert0(h->block_offset[15] == (4 * ((scan8[15] - scan8[0]) & 7) << h->pixel_shift) + 4 * sl->linesize * ((scan8[15] - scan8[0]) >> 3));
 
@@ -2612,6 +2688,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
             return ret;
 
         ff_h264_init_cabac_states(h, sl);
+        const int simple = !FRAME_MBAFF(h) && h->picture_structure == PICT_FRAME && !CHROMA444(h);
 
         for (;;) {
             int ret, eos;
@@ -2623,34 +2700,39 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
                 return AVERROR_INVALIDDATA;
             }
 
-            ret = ff_h264_decode_mb_cabac(h, sl);
+            jx_prefetch(h, sl);
+            if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
+            ret = JX_FAST && rec ? (rec == 1 ? ff_h264_decode_mb_cabac_rec(h, sl) : rec == 2 ? ff_h264_decode_mb_cabac_rec10(h, sl) : ff_h264_decode_mb_cabac_recf(h, sl)) : simple ? ff_h264_decode_mb_cabac_simple(h, sl) : ff_h264_decode_mb_cabac(h, sl);
+            if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
 
             if (ret >= 0)
-                ff_h264_hl_decode_mb(h, sl);
+                { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
 
             // FIXME optimal? or let mb_decode decode 16x32 ?
             if (ret >= 0 && FRAME_MBAFF(h)) {
                 sl->mb_y++;
 
-                ret = ff_h264_decode_mb_cabac(h, sl);
+                if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
+                ret = JX_FAST && rec ? ff_h264_decode_mb_cabac_recf(h, sl) : ff_h264_decode_mb_cabac(h, sl);
+                if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
 
                 if (ret >= 0)
-                    ff_h264_hl_decode_mb(h, sl);
+                    { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
                 sl->mb_y--;
             }
             eos = get_cabac_terminate(&sl->cabac);
 
             if ((h->workaround_bugs & FF_BUG_TRUNCATED) &&
-                sl->cabac.bytestream > sl->cabac.bytestream_end + 2) {
+                sl->cabac.bytestream > sl->cabac.bytestream_end + 10) {
                 er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x - 1,
                              sl->mb_y, ER_MB_END);
                 if (sl->mb_x >= lf_x_start)
                     loop_filter(h, sl, lf_x_start, sl->mb_x + 1);
                 goto finish;
             }
-            if (sl->cabac.bytestream > sl->cabac.bytestream_end + 2 )
+            if (sl->cabac.bytestream > sl->cabac.bytestream_end + 10 )
                 av_log(h->avctx, AV_LOG_DEBUG, "bytestream overread %td\n", sl->cabac.bytestream_end - sl->cabac.bytestream);
-            if (ret < 0 || sl->cabac.bytestream > sl->cabac.bytestream_end + 4) {
+            if (ret < 0 || sl->cabac.bytestream > sl->cabac.bytestream_end + 12) {
                 av_log(h->avctx, AV_LOG_ERROR,
                        "error while decoding MB %d %d, bytestream %td\n",
                        sl->mb_x, sl->mb_y,
@@ -2694,18 +2776,22 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
                 return AVERROR_INVALIDDATA;
             }
 
-            ret = ff_h264_decode_mb_cavlc(h, sl);
+            if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
+            ret = JX_FAST && rec ? (rec == 1 ? ff_h264_decode_mb_cavlc_rec(h, sl) : rec == 2 ? ff_h264_decode_mb_cavlc_rec10(h, sl) : ff_h264_decode_mb_cavlc_recf(h, sl)) : ff_h264_decode_mb_cavlc(h, sl);
+            if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
 
             if (ret >= 0)
-                ff_h264_hl_decode_mb(h, sl);
+                { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
 
             // FIXME optimal? or let mb_decode decode 16x32 ?
             if (ret >= 0 && FRAME_MBAFF(h)) {
                 sl->mb_y++;
-                ret = ff_h264_decode_mb_cavlc(h, sl);
+                if (rec && jx_start(h, sl) < 0) return AVERROR(ENOMEM);
+                ret = JX_FAST && rec ? ff_h264_decode_mb_cavlc_recf(h, sl) : ff_h264_decode_mb_cavlc(h, sl);
+                if (rec && ret >= 0) { jx_mb(h, sl); ((H264Context *)h)->jx.next = jx_order(h, sl) + 1; if (__builtin_expect(sl->mb_x == h->mb_width - 1, 0) && (!h->jx.mbaff || (sl->mb_y & 1))) jx_row(h, h->jx.field ? sl->mb_y >> 1 : sl->mb_y); }
 
                 if (ret >= 0)
-                    ff_h264_hl_decode_mb(h, sl);
+                    { if (!JX_front_only) ff_h264_hl_decode_mb(h, sl); else if (JX_check) jx_check(h, sl); }
                 sl->mb_y--;
             }
 
@@ -2786,6 +2872,7 @@ int ff_h264_execute_decode_slices(H264Context *h)
     int i, j;
 
     h->slice_ctx[0].next_slice_idx = INT_MAX;
+    if (context_count > 0 && h->slice_ctx[0].slice_num == 1) jx_begin(h);
 
     if (h->avctx->hwaccel || context_count < 1)
         return 0;

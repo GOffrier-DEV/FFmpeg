@@ -191,6 +191,7 @@ int ff_h264_field_end(H264Context *h, H264SliceContext *sl, int in_setup)
     AVCodecContext *const avctx = h->avctx;
     H264Picture *cur = h->cur_pic_ptr;
     int err = 0;
+    { void jx_end(H264Context *h); jx_end(h); }
     h->mb_y = 0;
 
     if (in_setup || !(avctx->active_thread_type & FF_THREAD_FRAME)) {

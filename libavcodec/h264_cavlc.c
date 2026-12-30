@@ -30,6 +30,12 @@
 
 #include "h264dec.h"
 #include "h264_mvpred.h"
+#ifdef JX_REC
+#include "jxcells.h"
+#define JX_LEVEL(l, k) (l)
+#else
+#define JX_LEVEL(l, k) (((int)((l) * qmul[k] + 32)) >> 6)
+#endif
 #include "h264data.h"
 #include "golomb.h"
 #include "mpegutils.h"
@@ -377,6 +383,9 @@ av_cold void ff_h264_decode_init_vlc(void)
     av_assert1(state.size == 0);
 
     init_cavlc_level_tab();
+#ifndef JX_REC
+    jx_init_vlc_rec(); jx_init_vlc_rec10(); jx_init_vlc_recf();
+#endif
 }
 
 static inline int get_level_prefix(GetBitContext *gb){
@@ -543,6 +552,9 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
         }
     }
 
+#ifdef JX_REC
+    sl->jx.single = total_coeff == 1 && !zeros_left && max_coeff == 16;
+#endif
 #define STORE_BLOCK(type) \
     scantable += zeros_left + total_coeff - 1; \
     if(n >= LUMA_DC_BLOCK_INDEX){ \
@@ -561,7 +573,7 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
             ((type*)block)[*scantable]= level[i]; \
         } \
     }else{ \
-        ((type*)block)[*scantable] = ((int)(level[0] * qmul[*scantable] + 32))>>6; \
+        ((type*)block)[*scantable] = JX_LEVEL(level[0], *scantable); \
         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
             if(zeros_left < 7) \
                 run_before = get_vlc2(gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
@@ -569,15 +581,20 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
                 run_before = get_vlc2(gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
             zeros_left -= run_before; \
             scantable -= 1 + run_before; \
-            ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \
+            ((type*)block)[*scantable]= JX_LEVEL(level[i], *scantable); \
         } \
         for(;i<total_coeff;i++) { \
             scantable--; \
-            ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \
+            ((type*)block)[*scantable]= JX_LEVEL(level[i], *scantable); \
         } \
     }
 
-    if (h->pixel_shift) {
+#ifdef JX_REC
+#define JX_WIDE 0            /* cells hold 16 bit levels, also with 10 bit samples */
+#else
+#define JX_WIDE h->pixel_shift
+#endif
+    if (JX_WIDE) {
         STORE_BLOCK(int32_t)
     } else {
         STORE_BLOCK(int16_t)
@@ -607,6 +624,14 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
         if (decode_residual(h, sl, gb, sl->mb_luma_dc[p], LUMA_DC_BLOCK_INDEX + p, scan, NULL, 16) < 0) {
             return -1; //FIXME continue if partitioned and other return -1 too
         }
+#ifdef JX_REC
+        if (sl->non_zero_count_cache[scan8[LUMA_DC_BLOCK_INDEX]]) jx_luma_dc(h, sl);
+#define JX_AT(b) sl->jx.cell->v
+#define JX_DONE(k, one) if (sl->non_zero_count_cache[scan8[k]]) jx_done4(sl, k, one)
+#else
+#define JX_AT(b) (b)
+#define JX_DONE(k, one) (void)0
+#endif
 
         av_assert2((cbp&15) == 0 || (cbp&15) == 15);
 
@@ -614,10 +639,11 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
             for(i8x8=0; i8x8<4; i8x8++){
                 for(i4x4=0; i4x4<4; i4x4++){
                     const int index= i4x4 + 4*i8x8 + p*16;
-                    if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift),
+                    if( decode_residual(h, sl, gb, JX_AT(sl->mb + (16*index << pixel_shift)),
                         index, scan + 1, h->ps.pps->dequant4_coeff[p][qscale], 15) < 0 ){
                         return -1;
                     }
+                    JX_DONE(index, 0);
                 }
             }
             return 0xf;
@@ -632,7 +658,7 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
         for(i8x8=0; i8x8<4; i8x8++){
             if(cbp & (1<<i8x8)){
                 if(IS_8x8DCT(mb_type)){
-                    int16_t *buf = &sl->mb[64*i8x8+256*p << pixel_shift];
+                    int16_t *buf = JX_AT(&sl->mb[64*i8x8+256*p << pixel_shift]);
                     uint8_t *nnz;
                     for(i4x4=0; i4x4<4; i4x4++){
                         const int index= i4x4 + 4*i8x8 + p*16;
@@ -642,14 +668,18 @@ int decode_luma_residual(const H264Context *h, H264SliceContext *sl,
                     }
                     nnz = &sl->non_zero_count_cache[scan8[4 * i8x8 + p * 16]];
                     nnz[0] += nnz[1] + nnz[8] + nnz[9];
+#ifdef JX_REC
+                    if (nnz[0]) jx_done8(sl, 4 * i8x8);
+#endif
                     new_cbp |= !!nnz[0] << i8x8;
                 }else{
                     for(i4x4=0; i4x4<4; i4x4++){
                         const int index= i4x4 + 4*i8x8 + p*16;
-                        if( decode_residual(h, sl, gb, sl->mb + (16*index << pixel_shift), index,
+                        if( decode_residual(h, sl, gb, JX_AT(sl->mb + (16*index << pixel_shift)), index,
                                             scan, h->ps.pps->dequant4_coeff[cqm][qscale], 16) < 0 ){
                             return -1;
                         }
+                        JX_DONE(index, sl->jx.single);
                         new_cbp |= sl->non_zero_count_cache[scan8[index]] << i8x8;
                     }
                 }
@@ -784,6 +814,9 @@ decode_intra_mb:
                     mode = rem_mode + (rem_mode >= mode);
                 }
 
+#ifdef JX_REC
+                if (di == 4) JX_PRED8(i, mode); else JX_PRED4(i, mode);
+#endif
                 if(di==4)
                     fill_rectangle(&sl->intra4x4_pred_mode_cache[ scan8[i] ], 2, 2, 8, mode, 1);
                 else
@@ -1110,7 +1143,12 @@ decode_intra_mb:
         } else {
             const int num_c8x8 = h->ps.sps->chroma_format_idc;
 
+#ifdef JX_REC
+            if (cbp & 0x30) { for (chroma_idx = 0; chroma_idx < 2; chroma_idx++) if (decode_residual(h, sl, gb, sl->jx.cell->v + 4 * chroma_idx, CHROMA_DC_BLOCK_INDEX + chroma_idx, jx_dc_scan, NULL, 4) < 0) return -1; jx_chroma_dc(h, sl, !!IS_INTRA(mb_type)); }
+            if (0) {
+#else
             if(cbp&0x30){
+#endif
                 for(chroma_idx=0; chroma_idx<2; chroma_idx++)
                     if (decode_residual(h, sl, gb, sl->mb + ((256 + 16*16*chroma_idx) << pixel_shift),
                                         CHROMA_DC_BLOCK_INDEX + chroma_idx,
@@ -1127,8 +1165,9 @@ decode_intra_mb:
                     for (i8x8 = 0; i8x8<num_c8x8; i8x8++) {
                         for (i4x4 = 0; i4x4 < 4; i4x4++) {
                             const int index = 16 + 16*chroma_idx + 8*i8x8 + i4x4;
-                            if (decode_residual(h, sl, gb, mb, index, scan + 1, qmul, 15) < 0)
+                            if (decode_residual(h, sl, gb, JX_AT(mb), index, scan + 1, qmul, 15) < 0)
                                 return -1;
+                            JX_DONE(index, 0);
                             mb += 16 << pixel_shift;
                         }
                     }

@@ -44,6 +44,11 @@
 #include "simple_idct.h"
 #include "vc1.h"
 #include "vc1data.h"
+#include "jx_choose.h"
+#include "xenon_av.h"
+#include "jx_wmv_time.h"
+#include "jx_wmv_pipe.h"
+#include "jx_wmv_fast.h"
 #include "vc1_vlc_data.h"
 #include "libavutil/attributes.h"
 #include "libavutil/avassert.h"
@@ -465,15 +470,21 @@ av_cold int ff_vc1_decode_init(AVCodecContext *avctx)
     avctx->pix_fmt = vc1_get_format(avctx);
 
     ret = ff_mpv_common_init(s);
-    if (ret < 0)
+    if (ret < 0) {
+        av_log(avctx, AV_LOG_ERROR, "VC-1: no main memory (malloc) for the picture tables\n");
         return ret;
+    }
 
     ret = vc1_decode_init_alloc_tables(v);
     if (ret < 0) {
+        av_log(avctx, AV_LOG_ERROR, "VC-1: no main memory (malloc) for the macroblock tables\n");
         vc1_decode_reset(avctx);
         return ret;
     }
-    return 0;
+    ret = avctx->codec_id == AV_CODEC_ID_VC1 || avctx->codec_id == AV_CODEC_ID_WMV3 ? ff_jx_open(v) : 0;
+    if (ret < 0)
+        vc1_decode_reset(avctx);
+    return ret;
 }
 
 av_cold void ff_vc1_init_transposed_scantables(VC1Context *v)
@@ -614,6 +625,23 @@ av_cold void ff_vc1_init_common(VC1Context *v)
  * @todo TODO: Handle VC-1 IDUs (Transport level?)
  * @todo TODO: Decipher remaining bits in extra_data
  */
+static int first(AVCodecContext *avctx)
+{
+    VC1Context *const v = avctx->priv_data;
+    MpegEncContext *const s = &v->s;
+    int ret = ff_vc1_decode_init(avctx);
+    if (ret < 0)
+        return ret;
+    s->low_delay = !avctx->has_b_frames || v->res_sprite;
+    if (v->profile == PROFILE_ADVANCED) {
+        if (avctx->coded_width <= 1 || avctx->coded_height <= 1)
+            return AVERROR_INVALIDDATA;
+        s->h_edge_pos = avctx->coded_width;
+        s->v_edge_pos = avctx->coded_height;
+    }
+    return 0;
+}
+
 static av_cold int vc1_decode_init(AVCodecContext *avctx)
 {
     VC1Context *v = avctx->priv_data;
@@ -718,7 +746,11 @@ static av_cold int vc1_decode_init(AVCodecContext *avctx)
         avctx->level = v->level;
 
     ff_blockdsp_init(&s->bdsp);
+    jx_choose_clear(&s->bdsp, avctx->codec_id);
     ff_h264chroma_init(&v->h264chroma, 8);
+#if JX_WMV_VMX
+    if (JX_WMV_ON(4)) jxv_wmv_chroma(v->h264chroma.put_h264_chroma_pixels_tab, v->h264chroma.avg_h264_chroma_pixels_tab, 0);     /* only even positions occur here */
+#endif
 
     avctx->has_b_frames = !!avctx->max_b_frames;
 
@@ -768,6 +800,13 @@ static av_cold int vc1_decode_init(AVCodecContext *avctx)
             return AVERROR_PATCHWELCOME;
         }
     }
+    if (ff_xenon_mine(avctx) && !v->res_sprite && avctx->coded_width > 0 && avctx->coded_height > 0) {
+        ret = first(avctx);
+        if (ret < 0) {
+            ff_vc1_decode_end(avctx);
+            return ret;
+        }
+    }
     return 0;
 }
 
@@ -775,6 +814,8 @@ static av_cold void vc1_decode_reset(AVCodecContext *avctx)
 {
     VC1Context *v = avctx->priv_data;
     int i;
+
+    ff_jx_close(v);
 
     av_frame_free(&v->sprite_output_frame);
 
@@ -815,6 +856,7 @@ av_cold int ff_vc1_decode_end(AVCodecContext *avctx)
 static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
                             int *got_frame, AVPacket *avpkt)
 {
+    int jx = 0;
     const uint8_t *buf = avpkt->data;
     int buf_size = avpkt->size, n_slices = 0, i, ret;
     VC1Context *v = avctx->priv_data;
@@ -841,6 +883,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
 
     /* no supplementary picture */
     if (buf_size == 0) {
+        if (v->jx_wmv_pipe) { ret = ff_jx_pop(v, pict, got_frame, 1); return ret < 0 ? ret : buf_size; }
         /* special case for last picture */
         if (s->low_delay == 0 && s->next_pic.ptr) {
             if ((ret = av_frame_ref(pict, s->next_pic.ptr->f)) < 0)
@@ -1007,22 +1050,15 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
     }
 
     if (!s->context_initialized) {
-        ret = ff_vc1_decode_init(avctx);
+        if (jx_wmv_gpu == 2)
+            jx_wmv_gpu = 1;
+        ret = first(avctx);
         if (ret < 0)
             goto err;
-
-        s->low_delay = !avctx->has_b_frames || v->res_sprite;
-
-        if (v->profile == PROFILE_ADVANCED) {
-            if(avctx->coded_width<=1 || avctx->coded_height<=1) {
-                ret = AVERROR_INVALIDDATA;
-                goto err;
-            }
-            s->h_edge_pos = avctx->coded_width;
-            s->v_edge_pos = avctx->coded_height;
-        }
     }
 
+    if ((ret = ff_jx_begin(v)) < 0)
+        goto err;
     // do parse frame header
     v->pic_header_flag = 0;
     v->first_pic_header_flag = 1;
@@ -1069,6 +1105,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
         goto end;
     }
 
+    ff_jx_begun(v);
     if ((ret = ff_mpv_frame_start(s, avctx)) < 0) {
         goto err;
     }
@@ -1240,6 +1277,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
     } else {
         int header_ret = 0;
 
+        jx = ff_jx_started(v);
         ff_mpeg_er_frame_start(s);
 
         v->end_mb_x = s->mb_width;
@@ -1274,6 +1312,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
             if (i) {
                 v->pic_header_flag = 0;
                 if (v->field_mode && i == n_slices1 + 2) {
+                    ff_jx_planes(v, 1);
                     if ((header_ret = ff_vc1_parse_frame_header_adv(v, &v->gb)) < 0) {
                         av_log(v->s.avctx, AV_LOG_ERROR, "Field header damaged\n");
                         ret = AVERROR_INVALIDDATA;
@@ -1314,7 +1353,8 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
                 av_log(v->s.avctx, AV_LOG_ERROR, "missing cbpcy_vlc\n");
                 continue;
             }
-            ff_vc1_decode_blocks(v);
+            if (jx) { if ((ret = ff_jx_segment(v)) < 0) goto err; } else
+            JX_WMV_S(1, ff_vc1_decode_blocks(v));
             if (i != n_slices) {
                 v->gb = slices[i].gb;
             }
@@ -1327,6 +1367,7 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
             s->linesize                      >>= 1;
             s->uvlinesize                    >>= 1;
             if (v->s.pict_type != AV_PICTURE_TYPE_BI && v->s.pict_type != AV_PICTURE_TYPE_B) {
+                FFSWAP(uint8_t *, v->mv_f_next_base, v->mv_f_base);
                 FFSWAP(uint8_t *, v->mv_f_next[0], v->mv_f[0]);
                 FFSWAP(uint8_t *, v->mv_f_next[1], v->mv_f[1]);
             }
@@ -1335,17 +1376,30 @@ static int vc1_decode_frame(AVCodecContext *avctx, AVFrame *pict,
                 get_bits_count(&v->gb), v->gb.size_in_bits);
 //  if (get_bits_count(&v->gb) > buf_size * 8)
 //      return -1;
-        if(s->er.error_occurred && s->pict_type == AV_PICTURE_TYPE_B) {
+        if(!v->jx_wmv_pipe && s->er.error_occurred && s->pict_type == AV_PICTURE_TYPE_B) {
             ret = AVERROR_INVALIDDATA;
             goto err;
         }
-        if (   !v->field_mode
+        if (   !jx && !v->field_mode
             && avctx->codec_id != AV_CODEC_ID_WMV3IMAGE
             && avctx->codec_id != AV_CODEC_ID_VC1IMAGE)
             ff_er_frame_end(&s->er, NULL);
     }
 
     ff_mpv_frame_end(s);
+    if (jx) {
+        for (i = 0; i < n_slices; i++) ff_jx_own(v, slices[i].buf);
+        n_slices = 0;
+        if (buf2) ff_jx_own(v, buf2);
+        ff_jx_submit(v, buf2 ? NULL : buf, buf_size); buf2 = NULL;
+    } else ff_jx_finished(v);
+    if (v->jx_wmv_pipe) {
+        if (s->pict_type == AV_PICTURE_TYPE_B || s->low_delay) ret = ff_jx_push(v, s->cur_pic.ptr);
+        else if (s->last_pic.ptr) ret = ff_jx_push(v, s->last_pic.ptr);
+        else ret = 0;
+        if (ret < 0 || (ret = ff_jx_pop(v, pict, got_frame, 0)) < 0) goto err;
+        goto end;
+    }
 
     if (avctx->codec_id == AV_CODEC_ID_WMV3IMAGE || avctx->codec_id == AV_CODEC_ID_VC1IMAGE) {
 image:
@@ -1382,6 +1436,7 @@ image:
 end:
     ret = buf_size;
 err:
+    if (ret < 0) ff_jx_given_up(v);
     av_free(buf2);
     for (i = 0; i < n_slices; i++)
         av_free(slices[i].buf);
@@ -1399,7 +1454,7 @@ const FFCodec ff_vc1_decoder = {
     .init           = vc1_decode_init,
     .close          = ff_vc1_decode_end,
     FF_CODEC_DECODE_CB(vc1_decode_frame),
-    .flush          = ff_mpeg_flush,
+    .flush          = ff_jx_flush,
     .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
 #if CONFIG_VC1_DXVA2_HWACCEL
@@ -1438,7 +1493,7 @@ const FFCodec ff_wmv3_decoder = {
     .init           = vc1_decode_init,
     .close          = ff_vc1_decode_end,
     FF_CODEC_DECODE_CB(vc1_decode_frame),
-    .flush          = ff_mpeg_flush,
+    .flush          = ff_jx_flush,
     .p.capabilities = AV_CODEC_CAP_DR1 | AV_CODEC_CAP_DELAY,
     .hw_configs     = (const AVCodecHWConfigInternal *const []) {
 #if CONFIG_WMV3_DXVA2_HWACCEL

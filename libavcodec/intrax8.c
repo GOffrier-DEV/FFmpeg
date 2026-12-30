@@ -30,6 +30,7 @@
 #include "msmpeg4_vc1_data.h"
 #include "intrax8huf.h"
 #include "intrax8.h"
+#include "jx_choose.h"
 #include "intrax8dsp.h"
 #include "mpegutils.h"
 
@@ -704,6 +705,7 @@ av_cold int ff_intrax8_common_init(AVCodecContext *avctx,
 
     ff_intrax8dsp_init(&w->dsp);
     ff_blockdsp_init(&w->bdsp);
+    jx_choose_clear(&w->bdsp, AV_CODEC_ID_WMV2);           /* only WMV2 and WMV3 have such pictures */
 
     ff_thread_once(&init_static_once, x8_vlc_init);
 

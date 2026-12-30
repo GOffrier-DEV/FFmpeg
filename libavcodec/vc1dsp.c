@@ -35,6 +35,7 @@
 #include "vc1dsp.h"
 #include "startcode.h"
 #include "vc1_common.h"
+#include "jx_wmv_fast.h"
 
 /* Apply overlap transform to horizontal edge */
 static void vc1_v_overlap_c(uint8_t *src, ptrdiff_t stride)
@@ -1033,6 +1034,12 @@ av_cold void ff_vc1dsp_init(VC1DSPContext *dsp)
     dsp->startcode_find_candidate = ff_startcode_find_candidate_c;
     dsp->vc1_unescape_buffer      = vc1_unescape_buffer;
 
+#if JX_WMV_VMX
+    if (JX_WMV_ON(2)) { dsp->vc1_inv_trans_8x8 = jxv_wmv_t88; dsp->vc1_inv_trans_8x4 = jxv_wmv_add[1]; dsp->vc1_inv_trans_4x8 = jxv_wmv_add[2]; dsp->vc1_inv_trans_4x4 = jxv_wmv_add[3]; dsp->vc1_inv_trans_8x8_dc = jxv_wmv_add[4]; dsp->vc1_inv_trans_8x4_dc = jxv_wmv_add[5]; dsp->vc1_inv_trans_4x8_dc = jxv_wmv_add[6]; dsp->vc1_inv_trans_4x4_dc = jxv_wmv_add[7]; }
+    if (JX_WMV_ON(4)) { jxv_wmv_mspel(dsp->put_vc1_mspel_pixels_tab, dsp->avg_vc1_mspel_pixels_tab); jxv_wmv_chroma(dsp->put_no_rnd_vc1_chroma_pixels_tab, dsp->avg_no_rnd_vc1_chroma_pixels_tab, 1); }
+    if (JX_WMV_ON(8)) { dsp->vc1_v_s_overlap = jxv_wmv_ovv; dsp->vc1_h_s_overlap = jxv_wmv_ovh; }
+    if (JX_WMV_ON(16)) { dsp->vc1_v_loop_filter4 = jxv_wmv_lf[0]; dsp->vc1_v_loop_filter8 = jxv_wmv_lf[1]; dsp->vc1_v_loop_filter16 = jxv_wmv_lf[2]; dsp->vc1_h_loop_filter4 = jxv_wmv_lf[3]; dsp->vc1_h_loop_filter8 = jxv_wmv_lf[4]; dsp->vc1_h_loop_filter16 = jxv_wmv_lf[5]; }
+#endif
 #if ARCH_AARCH64
     ff_vc1dsp_init_aarch64(dsp);
 #elif ARCH_ARM

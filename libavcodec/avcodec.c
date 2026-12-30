@@ -38,6 +38,7 @@
 #include "libavutil/thread.h"
 #include "avcodec.h"
 #include "avcodec_internal.h"
+#include "xenon_av.h"
 #include "bsf.h"
 #include "codec_desc.h"
 #include "codec_internal.h"
@@ -322,6 +323,9 @@ int attribute_align_arg avcodec_open2(AVCodecContext *avctx, const AVCodec *code
     if (ret < 0)
         goto free_and_end;
 
+    if ((ret = ff_xenon_open(avctx)) < 0)
+        goto free_and_end;
+
     if (HAVE_THREADS && !avci->frame_thread_encoder) {
         /* Frame-threaded decoders call FFCodec.init for their child contexts. */
         lock_avcodec(codec2);
@@ -349,6 +353,7 @@ int attribute_align_arg avcodec_open2(AVCodecContext *avctx, const AVCodec *code
     }
 
     ret=0;
+    ff_xenon_opened(avctx);
 
     if (ff_codec_is_decoder(avctx->codec)) {
         if (!avctx->bit_rate)
@@ -402,7 +407,7 @@ void avcodec_flush_buffers(AVCodecContext *avctx)
         }
         ff_encode_flush_buffers(avctx);
     } else
-        ff_decode_flush_buffers(avctx);
+        ff_decode_flush_buffers(avctx), ff_xenon_flush(avctx);
 
     avci->draining      = 0;
     avci->draining_done = 0;
@@ -416,6 +421,7 @@ void avcodec_flush_buffers(AVCodecContext *avctx)
         ff_thread_flush(avctx);
     else if (ffcodec(avctx->codec)->flush)
         ffcodec(avctx->codec)->flush(avctx);
+    ff_xenon_waiting(avctx, 0);
 }
 
 void avsubtitle_free(AVSubtitle *sub)
@@ -446,6 +452,7 @@ av_cold void ff_codec_close(AVCodecContext *avctx)
 
     if (avcodec_is_open(avctx)) {
         AVCodecInternal *avci = avctx->internal;
+        ff_xenon_waiting(avctx, 1);
 
 #if CONFIG_FRAME_THREAD_ENCODER
         if (avci->frame_thread_encoder && avctx->thread_count > 1) {
@@ -502,6 +509,7 @@ av_cold void ff_codec_close(AVCodecContext *avctx)
     } else if (av_codec_is_decoder(avctx->codec))
         av_freep(&avctx->subtitle_header);
 
+    ff_xenon_closed(avctx);
     avctx->codec = NULL;
     avctx->active_thread_type = 0;
 }
@@ -713,7 +721,12 @@ int attribute_align_arg avcodec_receive_frame_flags(AVCodecContext *avctx,
         return AVERROR(EINVAL);
 
     if (ff_codec_is_decoder(avctx->codec))
-        return ff_decode_receive_frame(avctx, frame, flags);
+    {
+        const int ret = ff_decode_receive_frame(avctx, frame, flags);
+        if (ret >= 0) ff_xenon_frame(avctx, frame);
+        else if (ret == AVERROR_EOF) ff_xenon_ended(avctx);
+        return ret;
+    }
     return ff_encode_receive_frame(avctx, frame);
 }
 

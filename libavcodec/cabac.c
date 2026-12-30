@@ -28,6 +28,7 @@
 #include "libavutil/mem_internal.h"
 
 #include "cabac.h"
+#include "libavutil/intreadwrite.h"
 
 DECLARE_ASM_ALIGNED(1, const uint8_t, ff_h264_cabac_tables)[512 + 4*2*64 + 4*64 + 63] = {
     9,8,7,7,6,6,6,6,5,5,5,5,5,5,5,5,
@@ -159,29 +160,10 @@ DECLARE_ASM_ALIGNED(1, const uint8_t, ff_h264_cabac_tables)[512 + 4*2*64 + 4*64 
  *
  * @param buf_size size of buf in bits
  */
+uint64_t ff_h264_bin_table[512];
+static av_cold void make_bin_table(void) { for (int i = 0; i < 512; i++) { unsigned l = ff_h264_cabac_tables[H264_LPS_RANGE_OFFSET + i], s = i & 127; ff_h264_bin_table[i] = (uint64_t)(l << (__builtin_clz(l) - 23)) << 32 | (uint32_t)l << 24 | ff_h264_cabac_tables[H264_MLPS_STATE_OFFSET + 127 - s] << 16 | ff_h264_cabac_tables[H264_MLPS_STATE_OFFSET + 128 + s] << 8 | (__builtin_clz(l) - 23); } }
 int ff_init_cabac_decoder(CABACContext *c, const uint8_t *buf, int buf_size){
-    c->bytestream_start=
-    c->bytestream= buf;
-    c->bytestream_end= buf + buf_size;
-
-#if CABAC_BITS == 16
-    c->low =  (*c->bytestream++)<<18;
-    c->low+=  (*c->bytestream++)<<10;
-    // Keep our fetches on a 2-byte boundary as this should avoid ever having to
-    // do unaligned loads if the compiler (or asm) optimises the double byte
-    // load into a single instruction
-    if(((uintptr_t)c->bytestream & 1) == 0) {
-        c->low += (1 << 9);
-    }
-    else {
-        c->low += ((*c->bytestream++) << 2) + 2;
-    }
-#else
-    c->low =  (*c->bytestream++)<<10;
-    c->low+= ((*c->bytestream++)<<2) + 2;
-#endif
-    c->range= 0x1FE;
-    if ((c->range<<(CABAC_BITS+1)) < c->low)
-        return AVERROR_INVALIDDATA;
-    return 0;
+    if (!ff_h264_bin_table[0]) make_bin_table();
+    c->bytestream_start = buf; c->bytestream_end = buf + buf_size; c->val = AV_RB64(buf); c->bytestream = buf + 8; c->bits = 64; c->range = 0x1FE;
+    return c->val >> 55 < 0x1FE ? 0 : AVERROR_INVALIDDATA;
 }

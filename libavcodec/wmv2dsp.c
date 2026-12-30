@@ -139,10 +139,14 @@ static void wmv2_idct_put_c(uint8_t *dest, ptrdiff_t line_size, int16_t *block)
     }
 }
 
+#include "jx_wmv_fast.h"
 av_cold void ff_wmv2dsp_init(IDCTDSPContext *c)
 {
     c->idct_add  = wmv2_idct_add_c;
     c->idct_put  = wmv2_idct_put_c;
+#if JX_WMV_VMX
+    if (JX_WMV_ON(128)) { c->idct_add = jxv_wmv_w2add; c->idct_put = jxv_wmv_w2put; }
+#endif
     c->idct      = NULL;
     c->perm_type = FF_IDCT_PERM_NONE;
 

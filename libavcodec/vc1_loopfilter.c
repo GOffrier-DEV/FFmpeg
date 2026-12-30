@@ -29,6 +29,7 @@
 #include "avcodec.h"
 #include "mpegvideo.h"
 #include "vc1.h"
+#include "jx_wmv_pipe.h"
 #include "vc1dsp.h"
 
 static av_always_inline void vc1_h_overlap_filter(VC1Context *v, int16_t (*left_block)[64],
@@ -131,6 +132,7 @@ void ff_vc1_i_overlap_filter(VC1Context *v)
                            (v->condover == CONDOVER_ALL ||
                             (v->over_flags_plane[mb_pos] &&
                              ((i & 5) == 1 || v->over_flags_plane[mb_pos - 1])))))
+            if (v->jx) jx_wmv_smooth(v, 0, i); else
             vc1_h_overlap_filter(v,
                                  s->mb_x ? left_blk : cur_blk, cur_blk,
                                  v->fcm == ILACE_FRAME && s->mb_x && v->fieldtx_plane[mb_pos - 1],
@@ -148,12 +150,14 @@ void ff_vc1_i_overlap_filter(VC1Context *v)
                                 (v->condover == CONDOVER_ALL ||
                                  (v->over_flags_plane[mb_pos - 1] &&
                                   ((i & 2) || v->over_flags_plane[mb_pos - 1 - s->mb_stride]))))))
+                if (v->jx) jx_wmv_smooth(v, 1, 6 + i); else
                 vc1_v_overlap_filter(v, s->first_slice_line ? left_blk : topleft_blk, left_blk, i);
             if (s->mb_x == s->mb_width - 1 &&
                 (v->pq >= 9 || (v->profile == PROFILE_ADVANCED &&
                                 (v->condover == CONDOVER_ALL ||
                                  (v->over_flags_plane[mb_pos] &&
                                   ((i & 2) || v->over_flags_plane[mb_pos - s->mb_stride]))))))
+                if (v->jx) jx_wmv_smooth(v, 0, 6 + i); else
                 vc1_v_overlap_filter(v, s->first_slice_line ? cur_blk : top_blk, cur_blk, i);
         }
 }
@@ -176,6 +180,7 @@ void ff_vc1_p_overlap_filter(VC1Context *v)
             continue;
 
         if (v->mb_type[s->block_index[i]] && v->mb_type[s->block_index[i] - 1])
+            if (v->jx) jx_wmv_smooth(v, 0, i); else
             vc1_h_overlap_filter(v,
                                  s->mb_x ? left_blk : cur_blk, cur_blk,
                                  v->fcm == ILACE_FRAME && s->mb_x && v->fieldtx_plane[mb_pos - 1],
@@ -190,10 +195,12 @@ void ff_vc1_p_overlap_filter(VC1Context *v)
 
             if (s->mb_x && v->mb_type[s->block_index[i] - 2 + (i > 3)] &&
                 v->mb_type[s->block_index[i] - s->block_wrap[i] - 2 + (i > 3)])
+                if (v->jx) jx_wmv_smooth(v, 1, 6 + i); else
                 vc1_v_overlap_filter(v, s->first_slice_line ? left_blk : topleft_blk, left_blk, i);
             if (s->mb_x == s->mb_width - 1)
                 if (v->mb_type[s->block_index[i]] &&
                     v->mb_type[s->block_index[i] - s->block_wrap[i]])
+                    if (v->jx) jx_wmv_smooth(v, 0, 6 + i); else
                     vc1_v_overlap_filter(v, s->first_slice_line ? cur_blk : top_blk, cur_blk, i);
         }
 }
@@ -276,6 +283,12 @@ void ff_vc1_i_loop_filter(VC1Context *v)
     uint8_t *dest, fieldtx;
     uint32_t flags = 0;
     int i;
+
+    if (v->jx) {
+        if (v->fcm == ILACE_FRAME)
+            ff_jx_frame_filter(v, 1);
+        return;                /* else JxWmvSeg.filter = 1 says it all */
+    }
 
     /* Within a MB, the vertical loop filter always runs before the horizontal.
      * To accomplish that, we run the V loop filter on top and internal
@@ -479,6 +492,11 @@ void ff_vc1_p_loop_filter(VC1Context *v)
     int *ttblk;
     uint32_t flags;
     int i;
+
+    if (v->jx) {
+        ff_jx_marks(v);
+        return;
+    }
 
     /* Within a MB, the vertical loop filter always runs before the horizontal.
      * To accomplish that, we run the V loop filter on all applicable
@@ -919,6 +937,11 @@ void ff_vc1_p_intfr_loop_filter(VC1Context *v)
     uint8_t fieldtx;
     int i;
 
+    if (v->jx) {
+        ff_jx_frame_filter(v, 0);
+        return;
+    }
+
     /* Within a MB, the vertical loop filter always runs before the horizontal.
      * To accomplish that, we run the V loop filter on all applicable
      * horizontal borders of the MB above the last overlap filtered MB. Then,
@@ -1179,6 +1202,11 @@ void ff_vc1_b_intfi_loop_filter(VC1Context *v)
     int *ttblk;
     uint32_t flags = 0;
     int i;
+
+    if (v->jx) {
+        ff_jx_marks(v);
+        return;
+    }
 
     /* Within a MB, the vertical loop filter always runs before the horizontal.
      * To accomplish that, we run the V loop filter on all applicable

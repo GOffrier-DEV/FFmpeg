@@ -37,6 +37,9 @@
 #include "vc1acdata.h"
 #include "vc1data.h"
 
+#include "jx_wmv_time.h"
+#include "jx_wmv_pipe.h"
+#include "jx_wmv_fast.h"
 // offset tables for interlaced picture MVDATA decoding
 static const uint8_t offset_table[2][9] = {
     {  0,  1,  2,  4,  8, 16, 32,  64, 128 },
@@ -319,17 +322,17 @@ static inline void vc1_b_mc(VC1Context *v, int dmv_x[2], int dmv_y[2],
                             int direct, int mode)
 {
     if (direct) {
-        ff_vc1_mc_1mv(v, 0);
-        ff_vc1_interp_mc(v);
+        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+        JX_WMV_S(3, ff_vc1_interp_mc(v));
         return;
     }
     if (mode == BMV_TYPE_INTERPOLATED) {
-        ff_vc1_mc_1mv(v, 0);
-        ff_vc1_interp_mc(v);
+        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+        JX_WMV_S(3, ff_vc1_interp_mc(v));
         return;
     }
 
-    ff_vc1_mc_1mv(v, (mode == BMV_TYPE_BACKWARD));
+    JX_WMV_S(3, ff_vc1_mc_1mv(v, (mode == BMV_TYPE_BACKWARD)));
 }
 
 /** Get predicted DC value for I-frames only
@@ -571,6 +574,9 @@ static int vc1_decode_ac_coeff(VC1Context *v, int *last, int *skip,
     return 0;
 }
 
+#include "jx_wmv_ac.h"
+void ff_jx_tables(void) { jx_wmv_ac_init(); }
+
 /** Decode intra block in intra frames - should be faster than decode_intra_block
  * @param v VC1Context
  * @param block block to decode
@@ -588,6 +594,7 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
     int16_t *ac_val, *ac_val2;
     int dcdiff, scale;
 
+    if (v->jx) block = ff_jx_block(v, n, 1);
     /* Get DC differential */
     dcdiff = get_vlc2(gb, ff_msmp4_dc_vlc[v->dc_table_index][n >= 4],
                       MSMP4_DC_VLC_BITS, 3);
@@ -634,6 +641,7 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
         } else
             zz_table = v->zz_8x8[1];
 
+        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, zz_table, 1, 63, 1, 0)); if (ret < 0) return ret; } else
         for (int i = 1; !last; ++i) {
             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
             if (ret < 0)
@@ -654,15 +662,16 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
                 ac_val += 8;
             }
             for (k = 1; k < 8; k++)
-                block[k << sh] += ac_val[k];
+                block[k * JX_WMV_STEP(sh)] += ac_val[k];
         }
         /* save AC coeffs for further prediction */
         for (k = 1; k < 8; k++) {
-            ac_val2[k]     = block[k << v->left_blk_sh];
-            ac_val2[k + 8] = block[k << v->top_blk_sh];
+            ac_val2[k]     = block[k * JX_WMV_STEP(v->left_blk_sh)];
+            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
         }
 
         /* scale AC coeffs */
+        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : v->pq); else
         for (k = 1; k < 64; k++)
             if (block[k]) {
                 block[k] *= scale;
@@ -687,9 +696,9 @@ static int vc1_decode_i_block(VC1Context *v, int16_t block[64], int n,
             }
             memcpy(ac_val2, ac_val, 8 * 2);
             for (k = 1; k < 8; k++) {
-                block[k << sh] = ac_val[k] * scale;
-                if (!v->pquantizer && block[k << sh])
-                    block[k << sh] += (block[k << sh] < 0) ? -v->pq : v->pq;
+                block[k * JX_WMV_STEP(sh)] = ac_val[k] * scale;
+                if (!v->pquantizer && block[k * JX_WMV_STEP(sh)])
+                    block[k * JX_WMV_STEP(sh)] += (block[k * JX_WMV_STEP(sh)] < 0) ? -v->pq : v->pq;
             }
         }
     }
@@ -721,6 +730,7 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
     int mb_pos = s->mb_x + s->mb_y * s->mb_stride;
     int quant = FFABS(mquant);
 
+    if (v->jx) block = ff_jx_block(v, n, 1);
     /* Get DC differential */
     dcdiff = get_vlc2(gb, ff_msmp4_dc_vlc[v->dc_table_index][n >= 4],
                       MSMP4_DC_VLC_BITS, 3);
@@ -794,6 +804,7 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
                 zz_table = v->zzi_8x8;
         }
 
+        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, zz_table, 1, 63, 1, 0)); if (ret < 0) return ret; } else
         for (int i = 1; !last; ++i) {
             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
             if (ret < 0)
@@ -821,19 +832,20 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
                 q2 = FFABS(q2) * 2 + ((q2 < 0) ? 0 : v->halfpq) - 1;
             if (q2 && q1 != q2) {
                 for (k = 1; k < 8; k++)
-                    block[k << sh] += (int)(ac_val[k] * (unsigned)q2 * ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+                    block[k * JX_WMV_STEP(sh)] += (int)(ac_val[k] * (unsigned)q2 * ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
             } else {
                 for (k = 1; k < 8; k++)
-                    block[k << sh] += ac_val[k];
+                    block[k * JX_WMV_STEP(sh)] += ac_val[k];
             }
         }
         /* save AC coeffs for further prediction */
         for (k = 1; k < 8; k++) {
-            ac_val2[k    ] = block[k << v->left_blk_sh];
-            ac_val2[k + 8] = block[k << v->top_blk_sh];
+            ac_val2[k    ] = block[k * JX_WMV_STEP(v->left_blk_sh)];
+            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
         }
 
         /* scale AC coeffs */
+        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : quant); else
         for (k = 1; k < 64; k++)
             if (block[k]) {
                 block[k] *= scale;
@@ -867,9 +879,9 @@ static int vc1_decode_i_block_adv(VC1Context *v, int16_t block[64], int n,
                     ac_val2[k] = (int)(ac_val2[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
             }
             for (k = 1; k < 8; k++) {
-                block[k << sh] = ac_val2[k] * scale;
-                if (!v->pquantizer && block[k << sh])
-                    block[k << sh] += (block[k << sh] < 0) ? -quant : quant;
+                block[k * JX_WMV_STEP(sh)] = ac_val2[k] * scale;
+                if (!v->pquantizer && block[k * JX_WMV_STEP(sh)])
+                    block[k * JX_WMV_STEP(sh)] += (block[k * JX_WMV_STEP(sh)] < 0) ? -quant : quant;
             }
         }
     }
@@ -901,6 +913,7 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
     int q1, q2 = 0;
     int quant = FFABS(mquant);
 
+    if (v->jx) block = ff_jx_block(v, n, 1); else
     s->bdsp.clear_block(block);
 
     /* XXX: Guard against dumb values of mquant */
@@ -962,6 +975,7 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
         int last = 0, skip, value;
         int k;
 
+        if (jx_wmv_ac_room(v)) { int ret; JX_WMV_S(8, ret = jx_wmv_ac_read(v, codingset, block, v->fcm == PROGRESSIVE ? v->zz_8x8[0] : use_pred && v->fcm == ILACE_FRAME ? v->zz_8x8[dc_pred_dir ? 3 : 2] : v->zzi_8x8, 1, 63, 1, 0)); if (ret < 0) return ret; } else
         for (int i = 1; !last; ++i) {
             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, codingset);
             if (ret < 0)
@@ -994,28 +1008,29 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
             if (q2 && q1 != q2) {
                 if (dc_pred_dir) { // left
                     for (k = 1; k < 8; k++)
-                        block[k << v->left_blk_sh] += (int)(ac_val[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+                        block[k * JX_WMV_STEP(v->left_blk_sh)] += (int)(ac_val[k] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
                 } else { //top
                     for (k = 1; k < 8; k++)
-                        block[k << v->top_blk_sh] += (int)(ac_val[k + 8] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
+                        block[k * JX_WMV_STEP(v->top_blk_sh)] += (int)(ac_val[k + 8] * q2 * (unsigned)ff_vc1_dqscale[q1 - 1] + 0x20000) >> 18;
                 }
             } else {
                 if (dc_pred_dir) { // left
                     for (k = 1; k < 8; k++)
-                        block[k << v->left_blk_sh] += ac_val[k];
+                        block[k * JX_WMV_STEP(v->left_blk_sh)] += ac_val[k];
                 } else { // top
                     for (k = 1; k < 8; k++)
-                        block[k << v->top_blk_sh] += ac_val[k + 8];
+                        block[k * JX_WMV_STEP(v->top_blk_sh)] += ac_val[k + 8];
                 }
             }
         }
         /* save AC coeffs for further prediction */
         for (k = 1; k < 8; k++) {
-            ac_val2[k    ] = block[k << v->left_blk_sh];
-            ac_val2[k + 8] = block[k << v->top_blk_sh];
+            ac_val2[k    ] = block[k * JX_WMV_STEP(v->left_blk_sh)];
+            ac_val2[k + 8] = block[k * JX_WMV_STEP(v->top_blk_sh)];
         }
 
         /* scale AC coeffs */
+        if (JX_WMV_ON(64)) jx_wmv_ac_scale(block, scale, v->pquantizer ? 0 : quant); else
         for (k = 1; k < 64; k++)
             if (block[k]) {
                 block[k] *= scale;
@@ -1058,15 +1073,15 @@ static int vc1_decode_intra_block(VC1Context *v, int16_t block[64], int n,
         if (use_pred) {
             if (dc_pred_dir) { // left
                 for (k = 1; k < 8; k++) {
-                    block[k << v->left_blk_sh] = ac_val2[k] * scale;
-                    if (!v->pquantizer && block[k << v->left_blk_sh])
-                        block[k << v->left_blk_sh] += (block[k << v->left_blk_sh] < 0) ? -quant : quant;
+                    block[k * JX_WMV_STEP(v->left_blk_sh)] = ac_val2[k] * scale;
+                    if (!v->pquantizer && block[k * JX_WMV_STEP(v->left_blk_sh)])
+                        block[k * JX_WMV_STEP(v->left_blk_sh)] += (block[k * JX_WMV_STEP(v->left_blk_sh)] < 0) ? -quant : quant;
                 }
             } else { // top
                 for (k = 1; k < 8; k++) {
-                    block[k << v->top_blk_sh] = ac_val2[k + 8] * scale;
-                    if (!v->pquantizer && block[k << v->top_blk_sh])
-                        block[k << v->top_blk_sh] += (block[k << v->top_blk_sh] < 0) ? -quant : quant;
+                    block[k * JX_WMV_STEP(v->top_blk_sh)] = ac_val2[k + 8] * scale;
+                    if (!v->pquantizer && block[k * JX_WMV_STEP(v->top_blk_sh)])
+                        block[k * JX_WMV_STEP(v->top_blk_sh)] += (block[k * JX_WMV_STEP(v->top_blk_sh)] < 0) ? -quant : quant;
                 }
             }
         }
@@ -1091,6 +1106,9 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
     int pat = 0;
     int quant = FFABS(mquant);
 
+    int jxdc = 0;
+
+    if (v->jx) block = ff_jx_block(v, n, 0); else
     s->bdsp.clear_block(block);
 
     if (ttmb == -1) {
@@ -1126,6 +1144,7 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
         pat  = 0xF;
         i    = 0;
         last = 0;
+        if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block, !v->fcm ? v->zz_8x8[0] : v->zzi_8x8, 0, 63, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
         while (!last) {
             int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
             if (ret < 0)
@@ -1141,21 +1160,28 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
             if (!v->pquantizer)
                 block[idx] += (block[idx] < 0) ? -quant : quant;
         }
+        if (v->jx) jxdc = i == 1 ? 15 : 0; else
         if (!skip_block) {
             if (i == 1)
-                v->vc1dsp.vc1_inv_trans_8x8_dc(dst, linesize, block);
+                JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8_dc(dst, linesize, block));
             else {
-                v->vc1dsp.vc1_inv_trans_8x8(block);
-                s->idsp.add_pixels_clamped(block, dst, linesize);
+#if JX_WMV_VMX
+                if (v->vc1dsp.vc1_inv_trans_8x8 == jxv_wmv_t88) JX_WMV_S(2, jxv_wmv_add[0](dst, linesize, block)); else
+#endif
+                {
+                JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(block));
+                JX_WMV_S(6, s->idsp.add_pixels_clamped(block, dst, linesize));
+                }
             }
         }
         break;
     case TT_4X4:
         pat = ~subblkpat & 0xF;
         for (j = 0; j < 4; j++) {
-            last = subblkpat & (1 << (3 - j));
+            last = subblkpat & (8 >> j);
             i    = 0;
             off  = (j & 1) * 4 + (j & 2) * 16;
+            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? ff_vc1_simple_progressive_4x4_zz : ff_vc1_adv_interlaced_4x4_zz, 0, 15, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
             while (!last) {
                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
                 if (ret < 0)
@@ -1171,20 +1197,22 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
                 if (!v->pquantizer)
                     block[idx + off] += (block[idx + off] < 0) ? -quant : quant;
             }
-            if (!(subblkpat & (1 << (3 - j))) && !skip_block) {
+            if (v->jx) { if (i == 1) jxdc |= 8 >> j; } else
+            if (!(subblkpat & (8 >> j)) && !skip_block) {
                 if (i == 1)
-                    v->vc1dsp.vc1_inv_trans_4x4_dc(dst + (j & 1) * 4 + (j & 2) * 2 * linesize, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x4_dc(dst + (j & 1) * 4 + (j & 2) * 2 * linesize, linesize, block + off));
                 else
-                    v->vc1dsp.vc1_inv_trans_4x4(dst + (j & 1) * 4 + (j & 2) *  2 * linesize, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x4(dst + (j & 1) * 4 + (j & 2) *  2 * linesize, linesize, block + off));
             }
         }
         break;
     case TT_8X4:
         pat = ~((subblkpat & 2) * 6 + (subblkpat & 1) * 3) & 0xF;
         for (j = 0; j < 2; j++) {
-            last = subblkpat & (1 << (1 - j));
+            last = subblkpat & (2 >> j);
             i    = 0;
             off  = j * 32;
+            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? v->zz_8x4 : ff_vc1_adv_interlaced_8x4_zz, 0, 31, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
             while (!last) {
                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
                 if (ret < 0)
@@ -1200,20 +1228,22 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
                 if (!v->pquantizer)
                     block[idx] += (block[idx] < 0) ? -quant : quant;
             }
-            if (!(subblkpat & (1 << (1 - j))) && !skip_block) {
+            if (v->jx) { if (i == 1) jxdc |= j ? 1 : 8; } else
+            if (!(subblkpat & (2 >> j)) && !skip_block) {
                 if (i == 1)
-                    v->vc1dsp.vc1_inv_trans_8x4_dc(dst + j * 4 * linesize, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x4_dc(dst + j * 4 * linesize, linesize, block + off));
                 else
-                    v->vc1dsp.vc1_inv_trans_8x4(dst + j * 4 * linesize, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x4(dst + j * 4 * linesize, linesize, block + off));
             }
         }
         break;
     case TT_4X8:
         pat = ~(subblkpat * 5) & 0xF;
         for (j = 0; j < 2; j++) {
-            last = subblkpat & (1 << (1 - j));
+            last = subblkpat & (2 >> j);
             i    = 0;
             off  = j * 4;
+            if (!last && jx_wmv_ac_room(v)) { JX_WMV_S(8, i = jx_wmv_ac_read(v, v->codingset2, block + off, !v->fcm ? v->zz_4x8 : ff_vc1_adv_interlaced_4x8_zz, 0, 31, scale, v->pquantizer ? 0 : quant)); if (i < 0) return i; } else
             while (!last) {
                 int ret = vc1_decode_ac_coeff(v, &last, &skip, &value, v->codingset2);
                 if (ret < 0)
@@ -1229,17 +1259,19 @@ static int vc1_decode_p_block(VC1Context *v, int16_t block[64], int n,
                 if (!v->pquantizer)
                     block[idx] += (block[idx] < 0) ? -quant : quant;
             }
-            if (!(subblkpat & (1 << (1 - j))) && !skip_block) {
+            if (v->jx) { if (i == 1) jxdc |= j ? 1 : 8; } else
+            if (!(subblkpat & (2 >> j)) && !skip_block) {
                 if (i == 1)
-                    v->vc1dsp.vc1_inv_trans_4x8_dc(dst + j * 4, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x8_dc(dst + j * 4, linesize, block + off));
                 else
-                    v->vc1dsp.vc1_inv_trans_4x8(dst + j*4, linesize, block + off);
+                    JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_4x8(dst + j*4, linesize, block + off));
             }
         }
         break;
     }
+    if (v->jx) ff_jx_coded(v, n, ttblk == TT_8X8 ? 0 : ttblk == TT_8X4 ? 1 : ttblk == TT_4X8 ? 2 : 3, pat, jxdc);
     if (ttmb_out)
-        *ttmb_out |= ttblk << (n * 4);
+        *ttmb_out |= ttblk * ff_jx_pow[n * 4];
     return pat;
 }
 
@@ -1289,7 +1321,7 @@ static int vc1_decode_p_mb(VC1Context *v)
                 s->cur_pic.motion_val[1][s->block_index[0]][1] = 0;
             }
             s->cur_pic.mb_type[mb_pos] = s->mb_intra ? MB_TYPE_INTRA : MB_TYPE_16x16;
-            ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, 0, 0);
+            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, 0, 0));
 
             /* FIXME Set DC val for inter block ? */
             if (s->mb_intra && !mb_has_coeffs) {
@@ -1310,12 +1342,12 @@ static int vc1_decode_p_mb(VC1Context *v)
             if (!v->ttmbf && !s->mb_intra && mb_has_coeffs)
                 ttmb = get_vlc2(gb, ff_vc1_ttmb_vlc[v->tt_index],
                                 VC1_TTMB_VLC_BITS, 2);
-            if (!s->mb_intra) ff_vc1_mc_1mv(v, 0);
+            if (!s->mb_intra) JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
             dst_idx = 0;
             for (i = 0; i < 6; i++) {
                 s->dc_val[s->block_index[i]] = 0;
                 dst_idx += i >> 2;
-                val = ((cbp >> (5 - i)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - i]);
                 off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
                 v->mb_type[s->block_index[i]] = s->mb_intra;
                 if (s->mb_intra) {
@@ -1332,19 +1364,19 @@ static int vc1_decode_p_mb(VC1Context *v)
                         return ret;
                     if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                         continue;
-                    v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
-                    if (v->rangeredfrm)
+                    if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
+                    if (v->rangeredfrm && !v->jx)
                         for (j = 0; j < 64; j++)
                             v->block[v->cur_blk_idx][block_map[i]][j] *= 2;
-                    block_cbp   |= 0xF << (i << 2);
-                    block_intra |= 1 << i;
+                    block_cbp   |= 0xF * ff_jx_pow[i << 2];
+                    block_intra |= ff_jx_pow[i];
                 } else if (val) {
                     pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb, first_block,
                                              s->dest[dst_idx] + off, (i & 4) ? s->uvlinesize : s->linesize,
                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
                     if (pat < 0)
                         return pat;
-                    block_cbp |= pat << (i << 2);
+                    block_cbp |= pat * ff_jx_pow[i << 2];
                     if (!v->ttmbf && ttmb < 8)
                         ttmb = -1;
                     first_block = 0;
@@ -1358,8 +1390,8 @@ static int vc1_decode_p_mb(VC1Context *v)
             }
             s->cur_pic.mb_type[mb_pos]      = MB_TYPE_SKIP;
             s->cur_pic.qscale_table[mb_pos] = 0;
-            ff_vc1_pred_mv(v, 0, 0, 0, 1, v->range_x, v->range_y, v->mb_type, 0, 0);
-            ff_vc1_mc_1mv(v, 0);
+            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, 0, 0, 1, v->range_x, v->range_y, v->mb_type, 0, 0));
+            JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
         }
     } else { // 4MV mode
         if (!skipped /* unskipped MB */) {
@@ -1368,7 +1400,7 @@ static int vc1_decode_p_mb(VC1Context *v)
             /* Get CBPCY */
             cbp = get_vlc2(gb, v->cbpcy_vlc, VC1_CBPCY_P_VLC_BITS, 2);
             for (i = 0; i < 6; i++) {
-                val = ((cbp >> (5 - i)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - i]);
                 s->dc_val[s->block_index[i]] = 0;
                 s->mb_intra                     = 0;
                 if (i < 4) {
@@ -1378,9 +1410,9 @@ static int vc1_decode_p_mb(VC1Context *v)
                     if (val) {
                         GET_MVDATA(dmv_x, dmv_y);
                     }
-                    ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, 0, 0);
+                    JX_WMV_S(9, ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, 0, 0));
                     if (!s->mb_intra)
-                        ff_vc1_mc_4mv_luma(v, i, 0, 0);
+                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
                     intra_count += s->mb_intra;
                     is_intra[i]  = s->mb_intra;
                     is_coded[i]  = mb_has_coeffs;
@@ -1390,7 +1422,7 @@ static int vc1_decode_p_mb(VC1Context *v)
                     is_coded[i] = val;
                 }
                 if (i == 4)
-                    ff_vc1_mc_4mv_chroma(v, 0);
+                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
                 v->mb_type[s->block_index[i]] = is_intra[i];
                 if (!coded_inter)
                     coded_inter = !is_intra[i] & is_coded[i];
@@ -1437,12 +1469,12 @@ static int vc1_decode_p_mb(VC1Context *v)
                         return ret;
                     if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                         continue;
-                    v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
-                    if (v->rangeredfrm)
+                    if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
+                    if (v->rangeredfrm && !v->jx)
                         for (j = 0; j < 64; j++)
                             v->block[v->cur_blk_idx][block_map[i]][j] *= 2;
-                    block_cbp   |= 0xF << (i << 2);
-                    block_intra |= 1 << i;
+                    block_cbp   |= 0xF * ff_jx_pow[i << 2];
+                    block_intra |= ff_jx_pow[i];
                 } else if (is_coded[i]) {
                     pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb,
                                              first_block, s->dest[dst_idx] + off,
@@ -1451,7 +1483,7 @@ static int vc1_decode_p_mb(VC1Context *v)
                                              &block_tt);
                     if (pat < 0)
                         return pat;
-                    block_cbp |= pat << (i << 2);
+                    block_cbp |= pat * ff_jx_pow[i << 2];
                     if (!v->ttmbf && ttmb < 8)
                         ttmb = -1;
                     first_block = 0;
@@ -1465,17 +1497,17 @@ static int vc1_decode_p_mb(VC1Context *v)
                 s->dc_val[s->block_index[i]]  = 0;
             }
             for (i = 0; i < 4; i++) {
-                ff_vc1_pred_mv(v, i, 0, 0, 0, v->range_x, v->range_y, v->mb_type, 0, 0);
-                ff_vc1_mc_4mv_luma(v, i, 0, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv(v, i, 0, 0, 0, v->range_x, v->range_y, v->mb_type, 0, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
             }
-            ff_vc1_mc_4mv_chroma(v, 0);
+            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
             s->cur_pic.qscale_table[mb_pos] = 0;
         }
     }
 end:
     if (v->overlap && v->pq >= 9)
-        ff_vc1_p_overlap_filter(v);
-    vc1_put_blocks_clamped(v, 1);
+        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
+    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
 
     v->cbp[s->mb_x]      = block_cbp;
     v->ttblk[s->mb_x]    = block_tt;
@@ -1571,7 +1603,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
                 v->mb_type[s->block_index[i]] = 1;
                 s->dc_val[s->block_index[i]]  = 0;
                 dst_idx += i >> 2;
-                val = ((cbp >> (5 - i)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - i]);
                 if (i == 2 || i == 3 || !s->first_slice_line)
                     v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
                 if (i == 1 || i == 3 || s->mb_x)
@@ -1583,8 +1615,8 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
                     return ret;
                 if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                     continue;
-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
-                block_cbp |= 0xf << (i << 2);
+                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
+                block_cbp |= 0xf * ff_jx_pow[i << 2];
             }
 
         } else { // inter MB
@@ -1611,35 +1643,35 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
                     dmv_x = dmv_y = 0;
                     if (mvbp & (8 >> i))
                         get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
-                    ff_vc1_pred_mv_intfr(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, 0);
-                    ff_vc1_mc_4mv_luma(v, i, 0, 0);
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, 0));
+                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
                 }
-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
+                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
             } else if (twomv) {
                 mvbp  = v->twomvbp;
                 dmv_x = dmv_y = 0;
                 if (mvbp & 2) {
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
                 }
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0);
-                ff_vc1_mc_4mv_luma(v, 0, 0, 0);
-                ff_vc1_mc_4mv_luma(v, 1, 0, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 0, 0, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 1, 0, 0));
                 dmv_x = dmv_y = 0;
                 if (mvbp & 1) {
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
                 }
-                ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0);
-                ff_vc1_mc_4mv_luma(v, 2, 0, 0);
-                ff_vc1_mc_4mv_luma(v, 3, 0, 0);
-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 2, 0, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 3, 0, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
             } else {
                 mvbp = ff_vc1_mbmode_intfrp[v->fourmvswitch][idx_mbmode][2];
                 dmv_x = dmv_y = 0;
                 if (mvbp) {
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
                 }
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0);
-                ff_vc1_mc_1mv(v, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0));
+                JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
             }
             if (cbp)
                 GET_MQUANT();  // p. 227
@@ -1649,7 +1681,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
             for (i = 0; i < 6; i++) {
                 s->dc_val[s->block_index[i]] = 0;
                 dst_idx += i >> 2;
-                val = ((cbp >> (5 - i)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - i]);
                 if (!fieldtx)
                     off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
                 else
@@ -1661,7 +1693,7 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
                     if (pat < 0)
                         return pat;
-                    block_cbp |= pat << (i << 2);
+                    block_cbp |= pat * ff_jx_pow[i << 2];
                     if (!v->ttmbf && ttmb < 8)
                         ttmb = -1;
                     first_block = 0;
@@ -1680,13 +1712,13 @@ static int vc1_decode_p_mb_intfr(VC1Context *v)
         v->blk_mv_type[s->block_index[1]] = 0;
         v->blk_mv_type[s->block_index[2]] = 0;
         v->blk_mv_type[s->block_index[3]] = 0;
-        ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0);
-        ff_vc1_mc_1mv(v, 0);
+        JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0));
+        JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
         v->fieldtx_plane[mb_pos] = 0;
     }
     if (v->overlap && v->pq >= 9)
-        ff_vc1_p_overlap_filter(v);
-    vc1_put_blocks_clamped(v, 1);
+        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
+    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
 
     v->cbp[s->mb_x]      = block_cbp;
     v->ttblk[s->mb_x]    = block_tt;
@@ -1737,7 +1769,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
             v->mb_type[s->block_index[i]] = 1;
             s->dc_val[s->block_index[i]]  = 0;
             dst_idx += i >> 2;
-            val = ((cbp >> (5 - i)) & 1);
+            val = !!(cbp & ff_jx_pow[5 - i]);
             if (i == 2 || i == 3 || !s->first_slice_line)
                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
             if (i == 1 || i == 3 || s->mb_x)
@@ -1749,8 +1781,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
                 return ret;
             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                 continue;
-            v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]);
-            block_cbp |= 0xf << (i << 2);
+            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[i]]));
+            block_cbp |= 0xf * ff_jx_pow[i << 2];
         }
     } else {
         s->mb_intra = v->is_intra[s->mb_x] = 0;
@@ -1762,8 +1794,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
             if (idx_mbmode & 1) {
                 get_mvdata_interlaced(v, &dmv_x, &dmv_y, &pred_flag);
             }
-            ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, pred_flag, 0);
-            ff_vc1_mc_1mv(v, 0);
+            JX_WMV_S(9, ff_vc1_pred_mv(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, v->mb_type, pred_flag, 0));
+            JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
             mb_has_coeffs = !(idx_mbmode & 2);
         } else { // 4-MV
             v->fourmvbp = get_vlc2(gb, v->fourmvbp_vlc, VC1_4MV_BLOCK_PATTERN_VLC_BITS, 1);
@@ -1771,10 +1803,10 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
                 dmv_x = dmv_y = pred_flag = 0;
                 if (v->fourmvbp & (8 >> i))
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, &pred_flag);
-                ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, pred_flag, 0);
-                ff_vc1_mc_4mv_luma(v, i, 0, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv(v, i, dmv_x, dmv_y, 0, v->range_x, v->range_y, v->mb_type, pred_flag, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
             }
-            ff_vc1_mc_4mv_chroma(v, 0);
+            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, 0));
             mb_has_coeffs = idx_mbmode & 1;
         }
         if (mb_has_coeffs)
@@ -1790,7 +1822,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
         for (i = 0; i < 6; i++) {
             s->dc_val[s->block_index[i]] = 0;
             dst_idx += i >> 2;
-            val = ((cbp >> (5 - i)) & 1);
+            val = !!(cbp & ff_jx_pow[5 - i]);
             off = (i & 4) ? 0 : (i & 1) * 8 + (i & 2) * 4 * s->linesize;
             if (val) {
                 pat = vc1_decode_p_block(v, v->block[v->cur_blk_idx][block_map[i]], i, mquant, ttmb,
@@ -1800,7 +1832,7 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
                                          &block_tt);
                 if (pat < 0)
                     return pat;
-                block_cbp |= pat << (i << 2);
+                block_cbp |= pat * ff_jx_pow[i << 2];
                 if (!v->ttmbf && ttmb < 8)
                     ttmb = -1;
                 first_block = 0;
@@ -1808,8 +1840,8 @@ static int vc1_decode_p_mb_intfi(VC1Context *v)
         }
     }
     if (v->overlap && v->pq >= 9)
-        ff_vc1_p_overlap_filter(v);
-    vc1_put_blocks_clamped(v, 1);
+        JX_WMV_S(4, ff_vc1_p_overlap_filter(v));
+    if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
 
     v->cbp[s->mb_x]      = block_cbp;
     v->ttblk[s->mb_x]    = block_tt;
@@ -1884,7 +1916,7 @@ static int vc1_decode_b_mb(VC1Context *v)
     if (skipped) {
         if (direct)
             bmvtype = BMV_TYPE_INTERPOLATED;
-        ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+        JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
         vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
         return 0;
     }
@@ -1896,12 +1928,12 @@ static int vc1_decode_b_mb(VC1Context *v)
         if (!v->ttmbf)
             ttmb = get_vlc2(gb, ff_vc1_ttmb_vlc[v->tt_index], VC1_TTMB_VLC_BITS, 2);
         dmv_x[0] = dmv_y[0] = dmv_x[1] = dmv_y[1] = 0;
-        ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+        JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
         vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
     } else {
         if (!mb_has_coeffs && !s->mb_intra) {
             /* no coded blocks - effectively skipped */
-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
             vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
             return 0;
         }
@@ -1910,18 +1942,18 @@ static int vc1_decode_b_mb(VC1Context *v)
             s->cur_pic.qscale_table[mb_pos] = mquant;
             s->ac_pred = get_bits1(gb);
             cbp = 0;
-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
         } else {
             if (bmvtype == BMV_TYPE_INTERPOLATED) {
                 GET_MVDATA(dmv_x[0], dmv_y[0]);
                 if (!mb_has_coeffs) {
                     /* interpolated skipped block */
-                    ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+                    JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
                     vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
                     return 0;
                 }
             }
-            ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype);
+            JX_WMV_S(9, ff_vc1_pred_b_mv(v, dmv_x, dmv_y, direct, bmvtype));
             if (!s->mb_intra) {
                 vc1_b_mc(v, dmv_x, dmv_y, direct, bmvtype);
             }
@@ -1938,7 +1970,7 @@ static int vc1_decode_b_mb(VC1Context *v)
     for (i = 0; i < 6; i++) {
         s->dc_val[s->block_index[i]] = 0;
         dst_idx += i >> 2;
-        val = ((cbp >> (5 - i)) & 1);
+        val = !!(cbp & ff_jx_pow[5 - i]);
         off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
         v->mb_type[s->block_index[i]] = s->mb_intra;
         if (s->mb_intra) {
@@ -1955,14 +1987,14 @@ static int vc1_decode_b_mb(VC1Context *v)
                 return ret;
             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                 continue;
-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
-            if (v->rangeredfrm)
+            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
+            if (v->rangeredfrm && !v->jx)
                 for (j = 0; j < 64; j++)
                     v->blocks[i][j] *= 2;
-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
+            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
                                               s->dest[dst_idx] + off,
                                               i & 4 ? s->uvlinesize
-                                                    : s->linesize);
+                                                    : s->linesize));
         } else if (val) {
             int pat = vc1_decode_p_block(v, v->blocks[i], i, mquant, ttmb,
                                          first_block, s->dest[dst_idx] + off,
@@ -2024,7 +2056,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
             v->mb_type[s->block_index[i]] = 1;
             s->dc_val[s->block_index[i]]  = 0;
             dst_idx += i >> 2;
-            val = ((cbp >> (5 - i)) & 1);
+            val = !!(cbp & ff_jx_pow[5 - i]);
             if (i == 2 || i == 3 || !s->first_slice_line)
                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
             if (i == 1 || i == 3 || s->mb_x)
@@ -2036,15 +2068,15 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
                 return ret;
             if (CONFIG_GRAY && (i > 3) && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                 continue;
-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
-            if (v->rangeredfrm)
+            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
+            if (v->rangeredfrm && !v->jx)
                 for (j = 0; j < 64; j++)
                     v->blocks[i][j] <<= 1;
             off  = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
+            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
                                               s->dest[dst_idx] + off,
                                               (i & 4) ? s->uvlinesize
-                                                      : s->linesize);
+                                                      : s->linesize));
         }
     } else {
         s->mb_intra = v->is_intra[s->mb_x] = 0;
@@ -2090,7 +2122,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
                     return AVERROR_INVALIDDATA;
                 }
             }
-            ff_vc1_pred_b_mv_intfi(v, 0, dmv_x, dmv_y, 1, pred_flag);
+            JX_WMV_S(9, ff_vc1_pred_b_mv_intfi(v, 0, dmv_x, dmv_y, 1, pred_flag));
             vc1_b_mc(v, dmv_x, dmv_y, (bmvtype == BMV_TYPE_DIRECT), bmvtype);
             mb_has_coeffs = !(idx_mbmode & 2);
         } else { // 4-MV
@@ -2106,10 +2138,10 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
                                              &dmv_y[bmvtype == BMV_TYPE_BACKWARD],
                                          &pred_flag[bmvtype == BMV_TYPE_BACKWARD]);
                 }
-                ff_vc1_pred_b_mv_intfi(v, i, dmv_x, dmv_y, 0, pred_flag);
-                ff_vc1_mc_4mv_luma(v, i, bmvtype == BMV_TYPE_BACKWARD, 0);
+                JX_WMV_S(9, ff_vc1_pred_b_mv_intfi(v, i, dmv_x, dmv_y, 0, pred_flag));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, bmvtype == BMV_TYPE_BACKWARD, 0));
             }
-            ff_vc1_mc_4mv_chroma(v, bmvtype == BMV_TYPE_BACKWARD);
+            JX_WMV_S(3, ff_vc1_mc_4mv_chroma(v, bmvtype == BMV_TYPE_BACKWARD));
             mb_has_coeffs = idx_mbmode & 1;
         }
         if (mb_has_coeffs)
@@ -2125,7 +2157,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
         for (i = 0; i < 6; i++) {
             s->dc_val[s->block_index[i]] = 0;
             dst_idx += i >> 2;
-            val = ((cbp >> (5 - i)) & 1);
+            val = !!(cbp & ff_jx_pow[5 - i]);
             off = (i & 4) ? 0 : (i & 1) * 8 + (i & 2) * 4 * s->linesize;
             if (val) {
                 pat = vc1_decode_p_block(v, v->blocks[i], i, mquant, ttmb,
@@ -2134,7 +2166,7 @@ static int vc1_decode_b_mb_intfi(VC1Context *v)
                                          CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
                 if (pat < 0)
                     return pat;
-                block_cbp |= pat << (i << 2);
+                block_cbp |= pat * ff_jx_pow[i << 2];
                 if (!v->ttmbf && ttmb < 8)
                     ttmb = -1;
                 first_block = 0;
@@ -2220,7 +2252,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
             v->mb_type[s->block_index[i]] = 1;
             s->dc_val[s->block_index[i]]  = 0;
             dst_idx += i >> 2;
-            val = ((cbp >> (5 - i)) & 1);
+            val = !!(cbp & ff_jx_pow[5 - i]);
             if (i == 2 || i == 3 || !s->first_slice_line)
                 v->a_avail = v->mb_type[s->block_index[i] - s->block_wrap[i]];
             if (i == 1 || i == 3 || s->mb_x)
@@ -2232,7 +2264,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                 return ret;
             if (CONFIG_GRAY && i > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                 continue;
-            v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]);
+            if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->blocks[i]));
             if (i < 4) {
                 stride_y = s->linesize << fieldtx;
                 off = (fieldtx) ? ((i & 1) * 8) + ((i & 2) >> 1) * s->linesize : (i & 1) * 8 + 4 * (i & 2) * s->linesize;
@@ -2240,9 +2272,9 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                 stride_y = s->uvlinesize;
                 off = 0;
             }
-            s->idsp.put_signed_pixels_clamped(v->blocks[i],
+            if (!v->jx) JX_WMV_S(6, s->idsp.put_signed_pixels_clamped(v->blocks[i],
                                               s->dest[dst_idx] + off,
-                                              stride_y);
+                                              stride_y));
         }
     } else {
         s->mb_intra = v->is_intra[s->mb_x] = 0;
@@ -2321,14 +2353,14 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
             if (direct) {
                 if (twomv) {
                     for (i = 0; i < 4; i++) {
-                        ff_vc1_mc_4mv_luma(v, i, 0, 0);
-                        ff_vc1_mc_4mv_luma(v, i, 1, 1);
+                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 0, 0));
+                        JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, i, 1, 1));
                     }
-                    ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
-                    ff_vc1_mc_4mv_chroma4(v, 1, 1, 1);
+                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
+                    JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 1, 1, 1));
                 } else {
-                    ff_vc1_mc_1mv(v, 0);
-                    ff_vc1_interp_mc(v);
+                    JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
+                    JX_WMV_S(3, ff_vc1_interp_mc(v));
                 }
             } else if (twomv && bmvtype == BMV_TYPE_INTERPOLATED) {
                 mvbp = v->fourmvbp;
@@ -2339,28 +2371,28 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                     if (val)
                         get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
                     j = i > 1 ? 2 : 0;
-                    ff_vc1_pred_mv_intfr(v, j, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir);
-                    ff_vc1_mc_4mv_luma(v, j, dir, dir);
-                    ff_vc1_mc_4mv_luma(v, j+1, dir, dir);
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, j, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir));
+                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, j, dir, dir));
+                    JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, j+1, dir, dir));
                 }
 
-                ff_vc1_mc_4mv_chroma4(v, 0, 0, 0);
-                ff_vc1_mc_4mv_chroma4(v, 1, 1, 1);
+                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 0, 0, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, 1, 1, 1));
             } else if (bmvtype == BMV_TYPE_INTERPOLATED) {
                 mvbp = v->twomvbp;
                 dmv_x = dmv_y = 0;
                 if (mvbp & 2)
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
 
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0);
-                ff_vc1_mc_1mv(v, 0);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 0));
+                JX_WMV_S(3, ff_vc1_mc_1mv(v, 0));
 
                 dmv_x = dmv_y = 0;
                 if (mvbp & 1)
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
 
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 1);
-                ff_vc1_interp_mc(v);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, 1));
+                JX_WMV_S(3, ff_vc1_interp_mc(v));
             } else if (twomv) {
                 dir = bmvtype == BMV_TYPE_BACKWARD;
                 dir2 = dir;
@@ -2370,12 +2402,12 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                 dmv_x = dmv_y = 0;
                 if (mvbp & 2)
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir));
 
                 dmv_x = dmv_y = 0;
                 if (mvbp & 1)
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
-                ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir2);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, dmv_x, dmv_y, 2, v->range_x, v->range_y, dir2));
 
                 if (mvsw) {
                     for (i = 0; i < 2; i++) {
@@ -2385,15 +2417,15 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                         s->mv[dir2][i+2][1] = s->mv[dir2][i][1] = s->cur_pic.motion_val[dir2][s->block_index[i]][1] = s->cur_pic.motion_val[dir2][s->block_index[i+2]][1];
                     }
                 } else {
-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
-                    ff_vc1_pred_mv_intfr(v, 2, 0, 0, 2, v->range_x, v->range_y, !dir);
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 2, 0, 0, 2, v->range_x, v->range_y, !dir));
                 }
 
-                ff_vc1_mc_4mv_luma(v, 0, dir, 0);
-                ff_vc1_mc_4mv_luma(v, 1, dir, 0);
-                ff_vc1_mc_4mv_luma(v, 2, dir2, 0);
-                ff_vc1_mc_4mv_luma(v, 3, dir2, 0);
-                ff_vc1_mc_4mv_chroma4(v, dir, dir2, 0);
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 0, dir, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 1, dir, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 2, dir2, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_luma(v, 3, dir2, 0));
+                JX_WMV_S(3, ff_vc1_mc_4mv_chroma4(v, dir, dir2, 0));
             } else {
                 dir = bmvtype == BMV_TYPE_BACKWARD;
 
@@ -2402,17 +2434,17 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                 if (mvbp)
                     get_mvdata_interlaced(v, &dmv_x, &dmv_y, 0);
 
-                ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, dir);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, dmv_x, dmv_y, 1, v->range_x, v->range_y, dir));
                 v->blk_mv_type[s->block_index[0]] = 1;
                 v->blk_mv_type[s->block_index[1]] = 1;
                 v->blk_mv_type[s->block_index[2]] = 1;
                 v->blk_mv_type[s->block_index[3]] = 1;
-                ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
+                JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
                 for (i = 0; i < 2; i++) {
                     s->mv[!dir][i+2][0] = s->mv[!dir][i][0] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][0] = s->cur_pic.motion_val[!dir][s->block_index[i]][0];
                     s->mv[!dir][i+2][1] = s->mv[!dir][i][1] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][1] = s->cur_pic.motion_val[!dir][s->block_index[i]][1];
                 }
-                ff_vc1_mc_1mv(v, dir);
+                JX_WMV_S(3, ff_vc1_mc_1mv(v, dir));
             }
 
             if (cbp)
@@ -2423,7 +2455,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
             for (i = 0; i < 6; i++) {
                 s->dc_val[s->block_index[i]] = 0;
                 dst_idx += i >> 2;
-                val = ((cbp >> (5 - i)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - i]);
                 if (!fieldtx)
                     off = (i & 4) ? 0 : ((i & 1) * 8 + (i & 2) * 4 * s->linesize);
                 else
@@ -2435,7 +2467,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                                              CONFIG_GRAY && (i & 4) && (s->avctx->flags & AV_CODEC_FLAG_GRAY), &block_tt);
                     if (pat < 0)
                         return pat;
-                    block_cbp |= pat << (i << 2);
+                    block_cbp |= pat * ff_jx_pow[i << 2];
                     if (!v->ttmbf && ttmb < 8)
                         ttmb = -1;
                     first_block = 0;
@@ -2457,11 +2489,11 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
 
             if (!direct) {
                 if (bmvtype == BMV_TYPE_INTERPOLATED) {
-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0);
-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 1);
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 0));
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, 1));
                 } else {
                     dir = bmvtype == BMV_TYPE_BACKWARD;
-                    ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, dir);
+                    JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 1, v->range_x, v->range_y, dir));
                     if (mvsw) {
                         int dir2 = dir;
                         if (mvsw)
@@ -2477,7 +2509,7 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                         v->blk_mv_type[s->block_index[1]] = 1;
                         v->blk_mv_type[s->block_index[2]] = 1;
                         v->blk_mv_type[s->block_index[3]] = 1;
-                        ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir);
+                        JX_WMV_S(9, ff_vc1_pred_mv_intfr(v, 0, 0, 0, 2, v->range_x, v->range_y, !dir));
                         for (i = 0; i < 2; i++) {
                             s->mv[!dir][i+2][0] = s->mv[!dir][i][0] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][0] = s->cur_pic.motion_val[!dir][s->block_index[i]][0];
                             s->mv[!dir][i+2][1] = s->mv[!dir][i][1] = s->cur_pic.motion_val[!dir][s->block_index[i+2]][1] = s->cur_pic.motion_val[!dir][s->block_index[i]][1];
@@ -2486,9 +2518,9 @@ static int vc1_decode_b_mb_intfr(VC1Context *v)
                 }
             }
 
-            ff_vc1_mc_1mv(v, dir);
+            JX_WMV_S(3, ff_vc1_mc_1mv(v, dir));
             if (direct || bmvtype == BMV_TYPE_INTERPOLATED) {
-                ff_vc1_interp_mc(v);
+                JX_WMV_S(3, ff_vc1_interp_mc(v));
             }
             v->fieldtx_plane[mb_pos] = 0;
         }
@@ -2545,7 +2577,8 @@ static void vc1_decode_i_blocks(VC1Context *v)
         init_block_index(v);
         for (; s->mb_x < v->end_mb_x; s->mb_x++) {
             update_block_index(s);
-            s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
+            if (v->jx) ff_jx_mb(v);
+            if (!v->jx) s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
             mb_pos = s->mb_x + s->mb_y * s->mb_width;
             s->cur_pic.mb_type[mb_pos]                     = MB_TYPE_INTRA;
             s->cur_pic.qscale_table[mb_pos]                = v->pq;
@@ -2562,36 +2595,36 @@ static void vc1_decode_i_blocks(VC1Context *v)
             for (k = 0; k < 6; k++) {
                 v->mb_type[s->block_index[k]] = 1;
 
-                val = ((cbp >> (5 - k)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - k]);
 
                 if (k < 4)
                     val = vc1_coded_block_pred(&v->s, k, val);
-                cbp |= val << (5 - k);
+                cbp |= val * ff_jx_pow[5 - k];
 
                 vc1_decode_i_block(v, v->block[v->cur_blk_idx][block_map[k]], k, val, (k < 4) ? v->codingset : v->codingset2);
 
                 if (CONFIG_GRAY && k > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                     continue;
-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]);
+                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]));
             }
 
             if (v->overlap && v->pq >= 9) {
-                ff_vc1_i_overlap_filter(v);
-                if (v->rangeredfrm)
+                JX_WMV_S(4, ff_vc1_i_overlap_filter(v));
+                if (v->rangeredfrm && !v->jx)
                     for (k = 0; k < 6; k++)
                         for (j = 0; j < 64; j++)
                             v->block[v->cur_blk_idx][block_map[k]][j] *= 2;
-                vc1_put_blocks_clamped(v, 1);
+                if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
             } else {
-                if (v->rangeredfrm)
+                if (v->rangeredfrm && !v->jx)
                     for (k = 0; k < 6; k++)
                         for (j = 0; j < 64; j++)
                             v->block[v->cur_blk_idx][block_map[k]][j] = (v->block[v->cur_blk_idx][block_map[k]][j] - 64) * 2;
-                vc1_put_blocks_clamped(v, 0);
+                if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 0));
             }
 
             if (v->loop_filter)
-                ff_vc1_i_loop_filter(v);
+                JX_WMV_S(5, ff_vc1_i_loop_filter(v));
 
             if (get_bits_left(&v->gb) < 0) {
                 ff_er_add_slice(&s->er, 0, 0, s->mb_x, s->mb_y, ER_MB_ERROR);
@@ -2606,6 +2639,7 @@ static void vc1_decode_i_blocks(VC1Context *v)
             v->cur_blk_idx = (v->cur_blk_idx + 1) % (v->end_mb_x + 2);
         }
 
+        if (v->jx) ff_jx_row(v);
         s->first_slice_line = 0;
     }
 
@@ -2669,7 +2703,8 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
         for (;s->mb_x < s->mb_width; s->mb_x++) {
             mquant = v->pq;
             update_block_index(s);
-            s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
+            if (v->jx) ff_jx_mb(v);
+            if (!v->jx) s->bdsp.clear_blocks(v->block[v->cur_blk_idx][0]);
             mb_pos = s->mb_x + s->mb_y * s->mb_stride;
             s->cur_pic.mb_type[mb_pos + v->mb_off]                         = MB_TYPE_INTRA;
             for (int i = 0; i < 4; i++) {
@@ -2704,11 +2739,11 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
             for (k = 0; k < 6; k++) {
                 v->mb_type[s->block_index[k]] = 1;
 
-                val = ((cbp >> (5 - k)) & 1);
+                val = !!(cbp & ff_jx_pow[5 - k]);
 
                 if (k < 4)
                     val = vc1_coded_block_pred(&v->s, k, val);
-                cbp |= val << (5 - k);
+                cbp |= val * ff_jx_pow[5 - k];
 
                 v->a_avail = !s->first_slice_line || (k == 2 || k == 3);
                 v->c_avail = !!s->mb_x || (k == 1 || k == 3);
@@ -2718,14 +2753,14 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
 
                 if (CONFIG_GRAY && k > 3 && (s->avctx->flags & AV_CODEC_FLAG_GRAY))
                     continue;
-                v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]);
+                if (!v->jx) JX_WMV_S(2, v->vc1dsp.vc1_inv_trans_8x8(v->block[v->cur_blk_idx][block_map[k]]));
             }
 
             if (v->overlap && (v->pq >= 9 || v->condover != CONDOVER_NONE))
-                ff_vc1_i_overlap_filter(v);
-            vc1_put_blocks_clamped(v, 1);
+                JX_WMV_S(4, ff_vc1_i_overlap_filter(v));
+            if (!v->jx) JX_WMV_S(6, vc1_put_blocks_clamped(v, 1));
             if (v->loop_filter)
-                ff_vc1_i_loop_filter(v);
+                JX_WMV_S(5, ff_vc1_i_loop_filter(v));
 
             if (get_bits_left(gb) < 0) {
                 // TODO: may need modification to handle slice coding
@@ -2739,6 +2774,7 @@ static int vc1_decode_i_blocks_adv(VC1Context *v)
             inc_blk_idx(v->left_blk_idx);
             inc_blk_idx(v->cur_blk_idx);
         }
+        if (v->jx) ff_jx_row(v);
         s->first_slice_line = 0;
     }
 
@@ -2786,6 +2822,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
         init_block_index(v);
         for (; s->mb_x < s->mb_width; s->mb_x++) {
             update_block_index(s);
+            if (v->jx) ff_jx_mb(v);
 
             if (v->fcm == ILACE_FIELD || (v->fcm == PROGRESSIVE && v->mv_type_is_raw) || v->skip_is_raw)
                 if (get_bits_left(&v->gb) < 1) {
@@ -2796,15 +2833,15 @@ static void vc1_decode_p_blocks(VC1Context *v)
             if (v->fcm == ILACE_FIELD) {
                 ret = vc1_decode_p_mb_intfi(v);
                 if (apply_loop_filter)
-                    ff_vc1_p_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_p_loop_filter(v));
             } else if (v->fcm == ILACE_FRAME) {
                 ret = vc1_decode_p_mb_intfr(v);
                 if (apply_loop_filter)
-                    ff_vc1_p_intfr_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_p_intfr_loop_filter(v));
             } else {
                 ret = vc1_decode_p_mb(v);
                 if (apply_loop_filter)
-                    ff_vc1_p_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_p_loop_filter(v));
             }
             if (ret < 0 || get_bits_left(&v->gb) < 0 || get_bits_count(&v->gb) < 0) {
                 // TODO: may need modification to handle slice coding
@@ -2830,6 +2867,7 @@ static void vc1_decode_p_blocks(VC1Context *v)
         memmove(v->luma_mv_base,
                 v->luma_mv - s->mb_stride,
                 sizeof(v->luma_mv_base[0]) * 2 * s->mb_stride);
+        if (v->jx) ff_jx_row(v);
         s->first_slice_line = 0;
     }
     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
@@ -2869,8 +2907,10 @@ static void vc1_decode_b_blocks(VC1Context *v)
     for (s->mb_y = s->start_mb_y; s->mb_y < s->end_mb_y; s->mb_y++) {
         s->mb_x = 0;
         init_block_index(v);
+        if (v->jx) ff_jx_wait_next(v);
         for (; s->mb_x < s->mb_width; s->mb_x++) {
             update_block_index(s);
+            if (v->jx) ff_jx_mb(v);
 
             if (v->fcm == ILACE_FIELD || v->skip_is_raw || v->dmb_is_raw)
                 if (get_bits_left(&v->gb) < 1) {
@@ -2881,15 +2921,15 @@ static void vc1_decode_b_blocks(VC1Context *v)
             if (v->fcm == ILACE_FIELD) {
                 vc1_decode_b_mb_intfi(v);
                 if (v->loop_filter)
-                    ff_vc1_b_intfi_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_b_intfi_loop_filter(v));
             } else if (v->fcm == ILACE_FRAME) {
                 vc1_decode_b_mb_intfr(v);
                 if (v->loop_filter)
-                    ff_vc1_p_intfr_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_p_intfr_loop_filter(v));
             } else {
                 vc1_decode_b_mb(v);
                 if (v->loop_filter)
-                    ff_vc1_i_loop_filter(v);
+                    JX_WMV_S(5, ff_vc1_i_loop_filter(v));
             }
             if (get_bits_left(&v->gb) < 0 || get_bits_count(&v->gb) < 0) {
                 // TODO: may need modification to handle slice coding
@@ -2908,6 +2948,7 @@ static void vc1_decode_b_blocks(VC1Context *v)
         memmove(v->is_intra_base,
                 v->is_intra - s->mb_stride,
                 sizeof(v->is_intra_base[0]) * 2 * s->mb_stride);
+        if (v->jx) ff_jx_row(v);
         s->first_slice_line = 0;
     }
     ff_er_add_slice(&s->er, 0, s->start_mb_y << v->field_mode, s->mb_width - 1,
@@ -2918,8 +2959,10 @@ static void vc1_decode_skip_blocks(VC1Context *v)
 {
     MpegEncContext *s = &v->s;
 
-    if (!v->s.last_pic.data[0])
+    if (v->jx || !v->s.last_pic.data[0]) {
+        if (v->jx) ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_width - 1, s->end_mb_y - 1, ER_MB_END);
         return;
+    }
 
     ff_er_add_slice(&s->er, 0, s->start_mb_y, s->mb_width - 1, s->end_mb_y - 1, ER_MB_END);
     s->first_slice_line = 1;
@@ -2936,6 +2979,7 @@ static void vc1_decode_skip_blocks(VC1Context *v)
 
 void ff_vc1_decode_blocks(VC1Context *v)
 {
+    if (!jx_wmv_ac_ok) jx_wmv_ac_init();
 
     v->esc3_level_length = 0;
     if (v->x8_type) {

@@ -69,6 +69,8 @@ typedef struct MpegEncContext {
 
     int y_dc_scale, c_dc_scale;
     int ac_pred;
+    uint8_t jx_m2_kind[12];       ///< what the inverse transform may leave out, see jx_m2_block.h
+    int jx_m2_fast;
     int block_last_index[12];  ///< last non zero coefficient in block
     int h263_aic;              ///< Advanced INTRA Coding (AIC)
 

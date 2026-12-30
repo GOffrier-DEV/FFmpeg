@@ -493,8 +493,18 @@ static void chroma_4mv_motion(MpegEncContext *s,
     pix_op[dxy](dest_cr, ptr, s->uvlinesize, 8);
 }
 
+#if HAVE_BIGENDIAN
+extern int jx_m2_mem; void jxv_m2_fetch(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x);
+#endif
 static inline void prefetch_motion(MpegEncContext *s, uint8_t *const *pix, int dir)
 {
+#if HAVE_BIGENDIAN
+    if ((jx_m2_mem & 2) && s->out_format == FMT_MPEG1) {
+        const int x = (s->mv[dir][0][0] >> 1) + 16 * s->mb_x, y = (s->mv[dir][0][1] >> 1) + 16 * s->mb_y;
+        jxv_m2_fetch(pix[0] + x + y * s->linesize, pix[1] + (x >> 1) + (y >> s->chroma_y_shift) * s->uvlinesize, pix[2] + (x >> 1) + (y >> s->chroma_y_shift) * s->uvlinesize, s->linesize, s->uvlinesize, s->mb_x);
+        return;
+    }
+#endif
     /* fetch pixels for estimated mv 4 macroblocks ahead
      * optimized for 64byte cache lines */
     const int shift = s->quarter_sample ? 2 : 1;

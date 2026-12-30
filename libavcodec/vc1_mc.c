@@ -31,6 +31,7 @@
 #include "mathops.h"
 #include "mpegvideo.h"
 #include "vc1.h"
+#include "jx_wmv_pipe.h"
 
 static av_always_inline void vc1_scale_luma(uint8_t *srcY,
                                             int k, int linesize)
@@ -272,6 +273,12 @@ void ff_vc1_mc_1mv(VC1Context *v, int dir)
         }
     }
 
+    if (v->jx) {
+        const int f = (!dir && v->field_mode && v->cur_field_type != v->ref_field_type[dir] && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && v->ref_field_type[dir] ? JX_WMV_BOTTOM : 0);
+        ff_jx_pred(v, src_x, src_y, 0, (mx & 3) | (my & 3) << 2, f); ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, f | JX_WMV_CHROMA | JX_WMV_8);
+        if (v->field_mode) v->mv_f[dir][s->block_index[4] + v->mb_off] = v->mv_f[dir][s->block_index[5] + v->mb_off] = v->cur_field_type != v->ref_field_type[dir];
+        return;
+    }
     srcY += src_y   * s->linesize   + src_x;
     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
@@ -553,6 +560,7 @@ void ff_vc1_mc_4mv_luma(VC1Context *v, int n, int dir, int avg)
             src_y = av_clip(src_y, -18, s->avctx->coded_height + 1);
     }
 
+    if (v->jx) { ff_jx_pred(v, src_x, src_y, (n & 1) * 8 | (fieldmv ? n > 1 : (n & 2) * 4) << 4, (mx & 3) | (my & 3) << 2, ((!dir && v->field_mode && v->cur_field_type != v->ref_field_type[dir] && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && v->ref_field_type[dir] ? JX_WMV_BOTTOM : 0)) | JX_WMV_8 | (avg ? JX_WMV_AVG : 0) | (fieldmv ? JX_WMV_LINES : 0)); return; }
     srcY += src_y * s->linesize + src_x;
     if (v->field_mode && v->ref_field_type[dir])
         srcY += linesize;
@@ -723,6 +731,11 @@ void ff_vc1_mc_4mv_chroma(VC1Context *v, int dir)
         return;
     }
 
+    if (v->jx) {
+        ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, ((!dir && v->field_mode && v->cur_field_type != chroma_ref_type && v->second_field ? JX_WMV_SELF : dir ? JX_WMV_NEXT : 0) | (v->field_mode && chroma_ref_type ? JX_WMV_BOTTOM : 0)) | JX_WMV_CHROMA | JX_WMV_8);
+        if (v->field_mode) v->mv_f[dir][s->block_index[4] + v->mb_off] = v->mv_f[dir][s->block_index[5] + v->mb_off] = v->cur_field_type != chroma_ref_type;
+        return;
+    }
     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
 
@@ -894,6 +907,7 @@ void ff_vc1_mc_4mv_chroma4(VC1Context *v, int dir, int dir2, int avg)
         }
         if (!srcU)
             return;
+        if (v->jx) { ff_jx_pred(v, uvsrc_x, uvsrc_y, (i & 1) * 4 | (i & 2 ? v_dist : 0) << 4, (uvmx_field[i] & 3) | (uvmy_field[i] & 3) << 2, ((i < 2 ? dir : dir2) ? JX_WMV_NEXT : 0) | JX_WMV_CHROMA | JX_WMV_4 | (avg ? JX_WMV_AVG : 0) | (fieldmv ? JX_WMV_LINES : 0)); continue; }
         srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
         srcV += uvsrc_y * s->uvlinesize + uvsrc_x;
         uvmx_field[i] = (uvmx_field[i] & 3) << 1;
@@ -1056,6 +1070,7 @@ void ff_vc1_interp_mc(VC1Context *v)
         }
     }
 
+    if (v->jx) { const int f = JX_WMV_NEXT | JX_WMV_AVG | (v->field_mode && v->ref_field_type[1] ? JX_WMV_BOTTOM : 0); ff_jx_pred(v, src_x, src_y, 0, (mx & 3) | (my & 3) << 2, f); ff_jx_pred(v, uvsrc_x, uvsrc_y, 0, (uvmx & 3) | (uvmy & 3) << 2, f | JX_WMV_CHROMA | JX_WMV_8); return; }
     srcY += src_y   * s->linesize   + src_x;
     srcU += uvsrc_y * s->uvlinesize + uvsrc_x;
     srcV += uvsrc_y * s->uvlinesize + uvsrc_x;

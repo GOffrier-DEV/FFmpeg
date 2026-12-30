@@ -48,6 +48,7 @@
 #include "msmpeg4dec.h"
 #include "thread.h"
 #include "wmv2dec.h"
+#include "jx_wmv_time.h"
 
 static const enum AVPixelFormat h263_hwaccel_pixfmt_list_420[] = {
 #if CONFIG_H263_VAAPI_HWACCEL || CONFIG_MPEG4_VAAPI_HWACCEL
@@ -275,7 +276,7 @@ static int decode_slice(H263DecContext *const h)
                     get_bits_count(&h->gb), show_bits(&h->gb, 24));
 
             ff_tlog(NULL, "Decoding MB at %dx%d\n", h->c.mb_x, h->c.mb_y);
-            ret = h->decode_mb(h);
+            JX_WMV_S(1, ret = h->decode_mb(h));
 
             if (h->c.h263_pred || h->c.h263_aic) {
                 int mb_xy = h->c.mb_y * h->c.mb_stride + h->c.mb_x;
@@ -291,7 +292,7 @@ static int decode_slice(H263DecContext *const h)
             if (ret < 0) {
                 const int xy = h->c.mb_x + h->c.mb_y * h->c.mb_stride;
                 if (ret == SLICE_END) {
-                    ff_mpv_reconstruct_mb(&h->c, h->block);
+                    JX_WMV_S(2, ff_mpv_reconstruct_mb(&h->c, h->block));
                     if (h->loop_filter)
                         ff_h263_loop_filter(&h->c);
 
@@ -324,7 +325,7 @@ static int decode_slice(H263DecContext *const h)
                 return AVERROR_INVALIDDATA;
             }
 
-            ff_mpv_reconstruct_mb(&h->c, h->block);
+            JX_WMV_S(2, ff_mpv_reconstruct_mb(&h->c, h->block));
             if (h->loop_filter)
                 ff_h263_loop_filter(&h->c);
         }

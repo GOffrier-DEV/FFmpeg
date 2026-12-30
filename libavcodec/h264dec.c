@@ -44,6 +44,7 @@
 #include "avcodec.h"
 #include "h264.h"
 #include "h264dec.h"
+#include "xenon_av.h"
 #include "h2645_parse.h"
 #include "h264data.h"
 #include "h264_ps.h"
@@ -420,6 +421,7 @@ static av_cold int h264_decode_init(AVCodecContext *avctx)
 
     ff_h264_flush_change(h);
 
+    h->enable_er = 0;                                         /* it works on samples, and data[] holds none. Lost macroblocks are repaired in the records */
     if (h->enable_er < 0 && (avctx->active_thread_type & FF_THREAD_SLICE))
         h->enable_er = 0;
 
@@ -857,6 +859,7 @@ static int h264_export_enc_params(AVFrame *f, const H264Picture *p)
     return 0;
 }
 
+static void jx_released(void *opaque, uint8_t *data) { jxh_shown((JxHandle *)data); jxh_unref((JxHandle *)data); ff_xenon_back(); }
 static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
 {
     int ret;
@@ -867,6 +870,10 @@ static int output_frame(H264Context *h, AVFrame *dst, H264Picture *srcp)
 
     if (srcp->needs_fg && (ret = av_frame_copy_props(dst, srcp->f)) < 0)
         return ret;
+    {   /* the frame gets a reference of its own kind: when the receiver drops it, the screen has let the picture go, whatever the picture threads still hold */
+        JxHandle *x = (JxHandle *)dst->data[0]; AVBufferRef *b; jxh_ref(x); x->show = 1; b = av_buffer_create((uint8_t *)x, sizeof *x, jx_released, NULL, 0);
+        if (!b) { jxh_unref(x); av_frame_unref(dst); return AVERROR(ENOMEM); } av_buffer_unref(&dst->buf[0]); dst->buf[0] = b; ff_xenon_out();
+    }
 
     if (srcp->decode_error_flags) {
         atomic_int *decode_error = srcp->decode_error_flags;
@@ -934,7 +941,7 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
         )
             return 0;
 
-        if (!h->avctx->hwaccel &&
+        if (0 &&     /* a missing field cannot be copied here: the planes are no memory */
             (out->field_poc[0] == INT_MAX ||
              out->field_poc[1] == INT_MAX)
            ) {
@@ -1016,7 +1023,7 @@ static int send_next_delayed_frame(H264Context *h, AVFrame *dst_frame,
     return buf_index;
 }
 
-static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
+static int h264_decode_frame2(AVCodecContext *avctx, AVFrame *pict,
                              int *got_frame, AVPacket *avpkt)
 {
     const uint8_t *buf = avpkt->data;
@@ -1074,6 +1081,7 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
         /* Wait for second field. */
         if (h->next_output_pic) {
             ret = finalize_frame(h, pict, h->next_output_pic, got_frame);
+            if (!*got_frame) jxh_shown((JxHandle *)h->next_output_pic->f->data[0]);
             if (ret < 0)
                 return ret;
         }
@@ -1084,6 +1092,13 @@ static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict,
     ff_h264_unref_picture(&h->last_pic_for_ec);
 
     return buf_size;
+}
+static int h264_decode_frame(AVCodecContext *avctx, AVFrame *pict, int *got_frame, AVPacket *avpkt)
+{
+    H264Context *h = avctx->priv_data; int ret; h->jx.started = h->jx.wrote = h->jx.refused = 0; ret = h264_decode_frame2(avctx, pict, got_frame, avpkt); if (h->jx.ticket) { h->jx.active = 0; jxh_drop(h->jx.ticket); h->jx.ticket = NULL; }
+    /* decode_nal_units forgets what h264_field_start answers, and the pictures would come out without anything in them */
+    if (h->jx.refused || h->jx.started) { const int bad = jxh_lost(h->jx.refused ? 2 : !h->jx.wrote); if (bad) { if (*got_frame) av_frame_unref(pict); *got_frame = 0; return h->jx.refused ? AVERROR_PATCHWELCOME : AVERROR_EXTERNAL; } }
+    return ret;
 }
 
 #define OFFSET(x) offsetof(H264Context, x)
@@ -1146,6 +1161,7 @@ const FFCodec ff_h264_decoder = {
 #if CONFIG_H264_VULKAN_HWACCEL
                                HWACCEL_VULKAN(h264),
 #endif
+                               &(const AVCodecHWConfigInternal) { .public = { .pix_fmt = AV_PIX_FMT_XENON, .methods = AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX | AV_CODEC_HW_CONFIG_METHOD_INTERNAL, .device_type = AV_HWDEVICE_TYPE_XENON } },
                                NULL
                            },
     .caps_internal         = FF_CODEC_CAP_EXPORTS_CROPPING |

@@ -68,13 +68,22 @@ enum Mpeg2ClosedCaptionsFormat {
     CC_FORMAT_DISH
 };
 
+#if HAVE_BIGENDIAN
+typedef struct JxM2Tiles { alignas(128) uint8_t px[4][512]; uint8_t *y, *cb, *cr; int ys, cs, mask, c422, pad[25]; } JxM2Tiles;
+typedef struct JxM2Mb { const uint8_t *src[2][3]; int luma[2], chroma[2], dirs; uint8_t *y, *cb, *cr; int ys, cs, x, last, intra, interlaced; int16_t (*block)[64]; const uint8_t *kind; const int *index; int c422, split; const uint8_t *src2[2][3]; int luma2[2], chroma2[2]; } JxM2Mb;
+void jxv_m2_mb(JxM2Tiles *t, const JxM2Mb *a); void jxv_m2_flush(JxM2Tiles *t); void jxv_m2_fetch2(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x, int n, int m);
+#endif
 typedef struct Mpeg12SliceContext {
     MPVContext c;
     GetBitContext gb;
 
     int last_dc[3];                ///< last DC values
 
-    DECLARE_ALIGNED_32(int16_t, block)[12][64];
+    struct JxM2Scan *jx_m2_q;                                          /* shared by all slices of the decoder, NULL: FFmpeg's own reader */
+#if HAVE_BIGENDIAN
+    JxM2Tiles jx_m2_tiles;
+#endif
+    alignas(128) int16_t block[12][64];                 /* whole cache lines */
 } Mpeg12SliceContext;
 
 typedef struct Mpeg1Context {
@@ -101,6 +110,13 @@ typedef struct Mpeg1Context {
     int64_t timecode_frame_start;  /*< GOP timecode frame start number, in non drop frame format */
 } Mpeg1Context;
 
+
+#if HAVE_BIGENDIAN && defined JX_M2_PROF
+extern unsigned long long jx_m2_t[16]; extern int jx_m2_prof;
+#define JX_M2_T(i, ...) do { if (jx_m2_prof) { unsigned long long jx_m2_a = __builtin_ppc_get_timebase(); __VA_ARGS__; jx_m2_t[i] += __builtin_ppc_get_timebase() - jx_m2_a; } else { __VA_ARGS__; } } while (0)
+#else
+#define JX_M2_T(i, ...) do { __VA_ARGS__; } while (0)
+#endif
 /* as H.263, but only 17 codes */
 static int mpeg_decode_motion(Mpeg12SliceContext *const s, int fcode, int pred)
 {
@@ -222,6 +238,15 @@ end:
     return 0;
 }
 
+extern int jx_m2_new;
+#include "jx_m2_block.h"
+#if HAVE_BIGENDIAN
+extern int jx_m2_mem;
+#define JX_M2_DIRTY (!(jx_m2_mem & 1024))        /* else every block is clean before a macroblock begins */
+#else
+#define JX_M2_DIRTY 1
+#endif
+
 static inline int mpeg2_decode_block_non_intra(Mpeg12SliceContext *const s,
                                                int16_t *block, int n)
 {
@@ -231,6 +256,11 @@ static inline int mpeg2_decode_block_non_intra(Mpeg12SliceContext *const s,
     const int qscale = s->c.qscale;
     int mismatch;
 
+    if (s->jx_m2_q && s->gb.size_in_bits - s->gb.index > JX_M2_ROOM && s->jx_m2_q->ready[s->c.qscale]) {
+        uint32_t seen; const unsigned last = jx_m2_coefficients(&s->gb, block, s->jx_m2_q->e[s->c.qscale][n < 4 ? 2 : 3], &jx_m2_tables[0], -1, 1, 1, &seen, 1);
+        check_scantable_index(s, last); s->c.jx_m2_kind[n] = seen; s->c.block_last_index[n] = last; return 0;
+    }
+    s->c.jx_m2_kind[n] = 0;
     mismatch = 1;
 
     {
@@ -332,6 +362,11 @@ static inline int mpeg2_decode_block_intra(Mpeg12SliceContext *const s,
     s->last_dc[component] = dc;
     block[0] = dc * (1 << (3 - s->c.intra_dc_precision));
     ff_tlog(s->c.avctx, "dc=%d\n", block[0]);
+    if (s->jx_m2_q && s->gb.size_in_bits - s->gb.index > JX_M2_ROOM && s->jx_m2_q->ready[s->c.qscale]) {
+        uint32_t seen; const unsigned last = jx_m2_coefficients(&s->gb, block, s->jx_m2_q->e[s->c.qscale][n < 4 ? 0 : 1], &jx_m2_tables[!!s->c.intra_vlc_format], 0, 0, block[0] ^ 1, &seen, 0);
+        check_scantable_index(s, last); s->c.jx_m2_kind[n] = seen; return 0;
+    }
+    s->c.jx_m2_kind[n] = 0;
     mismatch = block[0] ^ 1;
     i = 0;
     if (s->c.intra_vlc_format)
@@ -474,10 +509,10 @@ static int mpeg_decode_mb(Mpeg12SliceContext *const s, int *mb_skip_run)
     ff_tlog(s->c.avctx, "mb_type=%x\n", mb_type);
 //    motion_type = 0; /* avoid warning */
     if (IS_INTRA(mb_type)) {
-        s->c.bdsp.clear_blocks(s->block[0]);
+        if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[0]);
 
         if (!s->c.chroma_y_shift)
-            s->c.bdsp.clear_blocks(s->block[6]);
+            if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[6]);
 
         /* compute DCT type */
         // FIXME: add an interlaced_dct coded var?
@@ -716,13 +751,13 @@ static int mpeg_decode_mb(Mpeg12SliceContext *const s, int *mb_skip_run)
         s->c.mb_intra = 0;
         s->last_dc[0] = s->last_dc[1] = s->last_dc[2] = 128 << s->c.intra_dc_precision;
         if (HAS_CBP(mb_type)) {
-            s->c.bdsp.clear_blocks(s->block[0]);
+            if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[0]);
 
             cbp = get_vlc2(&s->gb, ff_mb_pat_vlc, MB_PAT_VLC_BITS, 1);
             if (mb_block_count > 6) {
                 cbp *= 1 << mb_block_count - 6;
                 cbp |= get_bits(&s->gb, mb_block_count - 6);
-                s->c.bdsp.clear_blocks(s->block[6]);
+                if (JX_M2_DIRTY) s->c.bdsp.clear_blocks(s->block[6]);
             }
             if (cbp <= 0) {
                 av_log(s->c.avctx, AV_LOG_ERROR,
@@ -1232,6 +1267,7 @@ static int mpeg_field_start(Mpeg1Context *s1, const uint8_t *buf, int buf_size)
             return AVERROR_INVALIDDATA;
     }
 
+    if (jx_m2_new && avctx->codec_id == AV_CODEC_ID_MPEG2VIDEO && !avctx->lowres) { if (!s1->slice.jx_m2_q) { jx_m2_init_tables(); if (jx_m2_tables_ok) s1->slice.jx_m2_q = av_mallocz(sizeof(JxM2Scan)); } if (s1->slice.jx_m2_q) jx_m2_picture(s, s1->slice.jx_m2_q); }
     /* start frame decoding */
     if (s->first_field || s->picture_structure == PICT_FRAME) {
         AVFrameSideData *pan_scan;
@@ -1346,8 +1382,49 @@ static int mpeg_field_start(Mpeg1Context *s1, const uint8_t *buf, int buf_size)
     return 0;
 }
 
+#if HAVE_BIGENDIAN
+extern int jx_m2_mem; void jxv_m2_fetch(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ys, int cs, int x); void jxv_m2_blank(uint8_t *y, uint8_t *cb, uint8_t *cr, int ys, int cs, int x, int width, int chroma_rows);
+#endif
 #define DECODE_SLICE_ERROR -1
 #define DECODE_SLICE_OK     0
+
+#if HAVE_BIGENDIAN
+static void jx_m2_clean(Mpeg12SliceContext *const s) { s->c.bdsp.clear_blocks(s->block[0]); s->c.bdsp.clear_blocks(s->block[6]); }
+/* one source, as mpeg_motion_internal() finds it. top: first line without the vector, in lines of ys; h: lines. 0: the vector leaves the picture, FFmpeg's own way decides */
+static av_always_inline int jx_m2_source(const MPVContext *const c, const uint8_t **src, int *luma, int *chroma, uint8_t *const *ref, const int *mv, int top, int fields, int h, int select, int ys, int cs)
+{
+    const int mx = mv[0], my = mv[1], x = c->mb_x, sx = x * 16 + (mx >> 1), sy = top + (my >> 1), ux = mx / 2, c422 = !c->chroma_y_shift, uy = c422 ? my : my / 2, o = ((c422 ? top : top >> 1) + (uy >> 1)) * cs + x * 8 + (ux >> 1) + (select ? c->uvlinesize : 0);
+    if ((unsigned)sx >= FFMAX(c->h_edge_pos - (mx & 1) - 15, 0) || (unsigned)sy >= FFMAX((c->v_edge_pos >> fields) - (my & 1) - h + 1, 0)) return 0;
+    src[0] = ref[0] + sy * ys + sx + (select ? c->linesize : 0); src[1] = ref[1] + o; src[2] = ref[2] + o; *luma = (my & 1) * 2 + (mx & 1); *chroma = (uy & 1) * 2 + (ux & 1);
+    if (jx_m2_mem & 2) { if (h == 16 && !c422) jxv_m2_fetch(src[0], src[1], src[2], ys, cs, x); else jxv_m2_fetch2(src[0], src[1], src[2], ys, cs, x, h, c422 ? h : h >> 1); }
+    return 1;
+}
+static av_always_inline int jx_m2_whole(Mpeg12SliceContext *const s)
+{
+    MPVContext *const c = &s->c; JxM2Mb a; const int ys = c->cur_pic.linesize[0], cs = c->cur_pic.linesize[1], x = c->mb_x, y = c->mb_y, frame = c->picture_structure == PICT_FRAME, more = (jx_m2_mem & 6144) == 6144;
+    a.intra = c->mb_intra; a.c422 = !c->chroma_y_shift; a.split = 0; a.dirs = !!(c->mv_dir & MV_DIR_FORWARD) | !!(c->mv_dir & MV_DIR_BACKWARD) << 1; if ((!more && (!frame || a.c422)) || (((uintptr_t)c->cur_pic.data[0] | (uintptr_t)c->cur_pic.data[1] | (uintptr_t)c->cur_pic.data[2] | ys | cs) & 15)) return 0;       /* the vector code wants planes (also of the bottom field) and steps on 16 bytes, which FFmpeg's own buffers do not promise */
+    if (!c->mb_intra) {
+        uint8_t *const *const past = c->last_pic.data, *const *const own = c->cur_pic.ptr->f->data;     /* own: the second field may refer to the first one of the same picture */
+#define JX_M2_SRC(part, i, ref, mv, top, fields, h, sel) if (!jx_m2_source(c, (part) ? a.src2[i] : a.src[i], (part) ? &a.luma2[i] : &a.luma[i], (part) ? &a.chroma2[i] : &a.chroma[i], ref, mv, top, fields, h, sel, ys << (fields), cs << (fields))) return 0
+#define JX_M2_REF(i, sel) (!frame && c->picture_structure != (sel) + 1 && c->pict_type != AV_PICTURE_TYPE_B && !c->first_field ? own : (i) ? c->next_pic.data : past)
+        if (c->mv_type == MV_TYPE_16X16 && frame) {
+            for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) JX_M2_SRC(0, i, i ? c->next_pic.data : past, c->mv[i][0], y * 16, 0, 16, 0);
+        } else if (!more) return 0;
+        else if (c->mv_type == MV_TYPE_FIELD && frame) {
+            a.split = 2; for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, i ? c->next_pic.data : past, c->mv[i][k], y * 8, 1, 8, c->field_select[i][k]);
+        } else if (c->mv_type == MV_TYPE_FIELD) {
+            for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) JX_M2_SRC(0, i, JX_M2_REF(i, c->field_select[i][0]), c->mv[i][0], (y >> 1) * 16, 0, 16, c->field_select[i][0]);
+        } else if (c->mv_type == MV_TYPE_16X8 && !frame) {
+            a.split = 1; for (int i = 0; i < 2; i++) if (a.dirs >> i & 1) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, JX_M2_REF(i, c->field_select[i][k]), c->mv[i][k], ((y & ~1) + k) * 8, 0, 8, c->field_select[i][k]);
+        } else if (c->mv_type == MV_TYPE_DMV && a.dirs == 1) {              /* dual prime: the average of two sources from the past */
+            a.dirs = 3; if (frame) { a.split = 2; for (int i = 0; i < 2; i++) for (int k = 0; k < 2; k++) JX_M2_SRC(k, i, past, c->mv[0][2 * i + k], y * 8, 1, 8, k ^ i); }
+            else for (int i = 0; i < 2; i++) JX_M2_SRC(0, i, i && !c->first_field ? own : past, c->mv[0][2 * i], (y >> 1) * 16, 0, 16, c->picture_structure != i + 1);
+        } else return 0;
+    }
+    a.y = c->dest[0]; a.cb = c->dest[1]; a.cr = c->dest[2]; a.ys = ys; a.cs = cs; a.x = x; a.last = x + 1 >= c->mb_width; a.interlaced = c->interlaced_dct; a.block = s->block; a.kind = c->jx_m2_kind; a.index = c->block_last_index;
+    jxv_m2_mb(&s->jx_m2_tiles, &a); { const int xy = y * c->mb_stride + x; c->cur_pic.qscale_table[xy] = c->qscale; c->mbskip_table[xy] = c->mb_skipped || !c->cur_pic.reference; c->mb_skipped = 0; } return 1;
+}
+#endif
 
 /**
  * Decode a slice.
@@ -1355,7 +1432,7 @@ static int mpeg_field_start(Mpeg1Context *s1, const uint8_t *buf, int buf_size)
  * @return DECODE_SLICE_ERROR if the slice is damaged,
  *         DECODE_SLICE_OK if this slice is OK
  */
-static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
+static int mpeg_decode_slice_inner(Mpeg12SliceContext *const s, int mb_y,
                              const uint8_t **buf, int buf_size)
 {
     AVCodecContext *avctx = s->c.avctx;
@@ -1460,7 +1537,7 @@ static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
     memset(s->c.last_mv, 0, sizeof(s->c.last_mv));
 
     for (int mb_skip_run = 0;;) {
-        ret = mpeg_decode_mb(s, &mb_skip_run);
+        JX_M2_T(0, ret = mpeg_decode_mb(s, &mb_skip_run));
         if (ret < 0)
             return ret;
 
@@ -1503,7 +1580,18 @@ static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y,
         s->c.dest[1] +=(16 >> lowres) >> s->c.chroma_x_shift;
         s->c.dest[2] +=(16 >> lowres) >> s->c.chroma_x_shift;
 
-        ff_mpv_reconstruct_mb(&s->c, s->block);
+#if HAVE_BIGENDIAN
+        if ((jx_m2_mem & 4) && !(s->c.mb_x & 7) && !lowres && s->c.chroma_x_shift) jxv_m2_blank(s->c.dest[0], s->c.dest[1], s->c.dest[2], s->c.cur_pic.linesize[0], s->c.cur_pic.linesize[1], s->c.mb_x, s->c.mb_width, 16 >> s->c.chroma_y_shift);
+#endif
+#if HAVE_BIGENDIAN
+        if ((jx_m2_mem & 256) && s->c.jx_m2_fast && s->c.chroma_x_shift && !lowres) { int done; JX_M2_T(1, done = jx_m2_whole(s)); if (!done) { jxv_m2_flush(&s->jx_m2_tiles); ff_mpv_reconstruct_mb(&s->c, s->block); if (jx_m2_mem & 1024) jx_m2_clean(s); } } else
+#endif
+        {
+            JX_M2_T(1, ff_mpv_reconstruct_mb(&s->c, s->block));
+#if HAVE_BIGENDIAN
+            if (jx_m2_mem & 1024) jx_m2_clean(s);     /* 4:4:4: nobody else leaves the blocks clean */
+#endif
+        }
 
         if (++s->c.mb_x >= s->c.mb_width) {
             const int mb_size = 16 >> s->c.avctx->lowres;
@@ -1633,6 +1721,17 @@ eos: // end of slice
     *buf += (get_bits_count(&s->gb) - 1) / 8;
     ff_dlog(s->c.avctx, "Slice start:%d %d  end:%d %d\n", s->c.resync_mb_x, s->c.resync_mb_y, s->c.mb_x, s->c.mb_y);
     return 0;
+}
+
+static int mpeg_decode_slice(Mpeg12SliceContext *const s, int mb_y, const uint8_t **buf, int buf_size)
+{
+    int ret;
+#if HAVE_BIGENDIAN
+    s->jx_m2_tiles.mask = 0; if (jx_m2_mem & 1024) jx_m2_clean(s); ret = mpeg_decode_slice_inner(s, mb_y, buf, buf_size); jxv_m2_flush(&s->jx_m2_tiles);   /* also after damage */
+#else
+    ret = mpeg_decode_slice_inner(s, mb_y, buf, buf_size);
+#endif
+    return ret;
 }
 
 static int slice_decode_thread(AVCodecContext *c, void *arg)
@@ -2201,7 +2300,7 @@ static int mpeg_decode_gop(AVCodecContext *avctx,
 static void mpeg12_execute_slice_threads(AVCodecContext *avctx,
                                          Mpeg1Context *const s)
 {
-    if (HAVE_THREADS && (avctx->active_thread_type & FF_THREAD_SLICE) &&
+    if (1 /* JX_M2_SLICES */ && (avctx->active_thread_type & FF_THREAD_SLICE) &&
         !avctx->hwaccel) {
         MPVContext *const s2 = &s->slice.c;
         int error_count = 0;
@@ -2499,15 +2598,16 @@ static int decode_chunks(AVCodecContext *avctx, AVFrame *picture,
                     return AVERROR_INVALIDDATA;
                 }
 
-                if (HAVE_THREADS &&
+                if (1 /* JX_M2_SLICES */ &&
                     (avctx->active_thread_type & FF_THREAD_SLICE) &&
                     !avctx->hwaccel) {
                     int threshold = (s2->mb_height * s->slice_count +
                                      s2->slice_context_count / 2) /
                                     s2->slice_context_count;
-                    if (threshold <= mb_y) {
+                    if (threshold <= mb_y && (!s->slice_count || s2->thread_context[s->slice_count - 1]->start_mb_y != mb_y)) {   /* one row, one thread: a slice clears whole cache lines, others of its row may share them */
                         Mpeg12SliceContext *const thread_context = s2->mpeg12_contexts[s->slice_count];
 
+                        thread_context->jx_m2_q = s->slice.jx_m2_q;
                         thread_context->c.start_mb_y = mb_y;
                         thread_context->c.end_mb_y   = s2->mb_height;
                         if (s->slice_count) {
@@ -2626,7 +2726,7 @@ static av_cold int mpeg_decode_end(AVCodecContext *avctx)
 {
     Mpeg1Context *s = avctx->priv_data;
 
-    av_buffer_unref(&s->a53_buf_ref);
+    av_buffer_unref(&s->a53_buf_ref); av_freep(&s->slice.jx_m2_q);
     return ff_mpv_decode_close(avctx);
 }
 

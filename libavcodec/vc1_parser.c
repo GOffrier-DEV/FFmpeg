@@ -30,6 +30,7 @@
 #include "parser.h"
 #include "parser_internal.h"
 #include "vc1.h"
+#include "libavutil/intreadwrite.h"
 #include "get_bits.h"
 #include "vc1dsp.h"
 
@@ -54,11 +55,44 @@ typedef struct VC1ParseContext {
     ParseContext pc;
     VC1Context v;
     uint8_t prev_start_code;
+    int seen;                                                /* a picture was here already */
     size_t bytes_to_skip;
     uint8_t unesc_buffer[UNESCAPED_LIMIT];
     size_t unesc_index;
     VC1ParseSearchState search_state;
 } VC1ParseContext;
+
+static void vc1_kind(VC1ParseContext *vpc, AVCodecContext *avctx, int interlaced)
+{
+    if (!vpc->seen || interlaced)
+        avctx->field_order = interlaced ? AV_FIELD_TT : AV_FIELD_PROGRESSIVE;
+    vpc->seen = 1;
+}
+
+/* Matroska, MP4 and ASF: the sequence header may be in the extradata only, and pictures may have no start code */
+static void vc1_look(VC1ParseContext *vpc, AVCodecContext *avctx, const uint8_t *buf, int size)
+{
+    const uint8_t *e = avctx->extradata;
+    uint8_t h[6];
+    int i, n = 0;
+    if (avctx->codec_id != AV_CODEC_ID_VC1 || !e)
+        return;
+    for (i = 0; i + 4 < avctx->extradata_size && AV_RB32(e + i) != VC1_CODE_SEQHDR; i++) ;
+    for (i += 4; i < avctx->extradata_size && n < 6; i++)
+        if (!(n >= 2 && e[i] == 3 && !e[i - 1] && !e[i - 2]))
+            h[n++] = e[i];
+    if (n < 6 || h[0] >> 6 != PROFILE_ADVANCED)
+        return;
+    if (size > 4 && AV_RB24(buf) == 1) {
+        for (i = 0; i + 4 < size && AV_RB32(buf + i) != VC1_CODE_FRAME; i++) ;
+        if (i + 4 >= size)
+            return;
+        buf += i + 4;
+        size -= i + 4;
+    }
+    if (size > 0)
+        vc1_kind(vpc, avctx, h[5] & 0x40 && buf[0] & 0x80);  /* INTERLACE of the sequence, then FCM of the picture */
+}
 
 static void vc1_extract_header(AVCodecParserContext *s, AVCodecContext *avctx,
                                const uint8_t *buf, int buf_size)
@@ -112,6 +146,8 @@ static void vc1_extract_header(AVCodecParserContext *s, AVCodecContext *avctx,
             s->field_order = vpc->v.tff ? AV_FIELD_TT : AV_FIELD_BB;
         else
             s->field_order = AV_FIELD_PROGRESSIVE;
+        if (!(s->flags & PARSER_FLAG_COMPLETE_FRAMES))
+            vc1_kind(vpc, avctx, vpc->v.fcm != PROGRESSIVE);
 
         break;
     }
@@ -141,6 +177,9 @@ static int vc1_parse(AVCodecParserContext *s,
     int start_code_found = 0;
     int next = END_NOT_FOUND;
     int i = vpc->bytes_to_skip;
+
+    if (s->flags & PARSER_FLAG_COMPLETE_FRAMES && buf_size > 0)
+        vc1_look(vpc, avctx, buf, buf_size);
 
     if (pic_found && buf_size == 0) {
         /* EOF considered as end of frame */

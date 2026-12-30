@@ -43,6 +43,7 @@
 
 #include "avcodec.h"
 #include "avcodec_internal.h"
+#include "xenon_av.h"
 #include "bytestream.h"
 #include "bsf.h"
 #include "codec_desc.h"
@@ -748,6 +749,7 @@ int attribute_align_arg avcodec_send_packet(AVCodecContext *avctx, const AVPacke
         ret = av_packet_ref(avci->buffer_pkt, avpkt);
         if (ret < 0)
             return ret;
+        ff_xenon_packet(avctx, avpkt);
     } else
         dc->draining_started = 1;
 

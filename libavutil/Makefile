@@ -56,6 +56,7 @@ HEADERS = adler32.h                                                     \
           hwcontext_videotoolbox.h                                      \
           hwcontext_vdpau.h                                             \
           hwcontext_vulkan.h                                            \
+          hwcontext_xenon.h                                             \
           iamf.h                                                        \
           imgutils.h                                                    \
           intfloat.h                                                    \
@@ -151,6 +152,7 @@ OBJS = adler32.o                                                        \
        hdr_dynamic_vivid_metadata.o                                     \
        hmac.o                                                           \
        hwcontext.o                                                      \
+       hwcontext_xenon.o                                                \
        iamf.o                                                           \
        imgutils.o                                                       \
        integer.o                                                        \

@@ -90,6 +90,8 @@ typedef struct MPVPicture {
     int coded_picture_number;
 
     ThreadProgress progress;
+    struct JxWmvGpuPic *jx_wmv_pic;   ///< its place on the GPU, owned by f->buf[3]
+    int jx_wmv_rows, jx_wmv_lines, jx_wmv_ok, jx_wmv_failed, jx_wmv_height;   ///< jx_wmv_pipe.c: rows whose vectors are there, final lines (INT_MAX: complete)
 } MPVPicture;
 
 typedef struct MPVWorkPicture {

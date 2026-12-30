@@ -225,6 +225,7 @@ static void ff_jref_idct1_add(uint8_t *dest, ptrdiff_t line_size, int16_t *block
     dest[0] = av_clip_uint8(dest[0] + ((block[0] + 4)>>3));
 }
 
+#include "jx_choose.h"
 av_cold void ff_idctdsp_init(IDCTDSPContext *c, AVCodecContext *avctx)
 {
     av_unused const unsigned high_bit_depth = avctx->bits_per_raw_sample > 8;
@@ -293,6 +294,7 @@ av_cold void ff_idctdsp_init(IDCTDSPContext *c, AVCodecContext *avctx)
     c->put_signed_pixels_clamped = put_signed_pixels_clamped_c;
     c->add_pixels_clamped        = ff_add_pixels_clamped_c;
 
+    jx_choose_idct(c, avctx);
 #if ARCH_AARCH64
     ff_idctdsp_init_aarch64(c, avctx, high_bit_depth);
 #elif ARCH_ARM

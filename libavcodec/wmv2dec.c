@@ -167,6 +167,7 @@ static void put_mspel8_mc22_c(uint8_t *dst, const uint8_t *src, ptrdiff_t stride
     wmv2_mspel8_v_lowpass(dst, halfH + 8, stride, 8, 8);
 }
 
+#include "jx_wmv_fast.h"
 static av_cold void wmv2_mspel_init(WMV2DecContext *w)
 {
     w->put_mspel_pixels_tab[0] = ff_put_pixels8x8_c;
@@ -177,6 +178,9 @@ static av_cold void wmv2_mspel_init(WMV2DecContext *w)
     w->put_mspel_pixels_tab[5] = put_mspel8_mc12_c;
     w->put_mspel_pixels_tab[6] = put_mspel8_mc22_c;
     w->put_mspel_pixels_tab[7] = put_mspel8_mc32_c;
+#if JX_WMV_VMX
+    if (JX_WMV_ON(4)) jxv_wmv_wmv2_mspel(w->put_mspel_pixels_tab);
+#endif
 }
 
 void ff_mspel_motion(MPVContext *const s, uint8_t *dest_y,
